@@ -85,6 +85,7 @@ import com.example.ui.components.SubScreenTopRow
 import com.example.ui.components.VideoStyleChecklistRow
 import com.example.ui.components.glassFieldColors
 import com.example.ui.theme.ComplianceTheme
+import com.example.ui.theme.accentPrimaryColor
 import kotlinx.coroutines.launch
 
 @Composable
@@ -301,18 +302,14 @@ fun SettingsScreen(
                         Spacer(Modifier.height(10.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             AccentPalette.entries.forEach { palette ->
-                                val swatchColor = when (palette) {
-                                    AccentPalette.SOLAR -> Color(0xFFFFCA28)
-                                    AccentPalette.SAPPHIRE -> Color(0xFF3B82F6)
-                                    AccentPalette.ROSE -> Color(0xFFF43F5E)
-                                    AccentPalette.AMETHYST -> Color(0xFF8B5CF6)
-                                    AccentPalette.TITANIUM -> Color(0xFF94A3B8)
-                                }
+                                val swatchColor = accentPrimaryColor(palette, ext.isDark)
                                 val selected = prefsState.accentPalette == palette
                                 Surface(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clickable { onSetAccent(palette) },
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onSetAccent(palette) }
+                                        .testTag("settings_accent_${palette.key}"),
                                     shape = RoundedCornerShape(16.dp),
                                     color = if (selected) swatchColor.copy(alpha = 0.22f) else ext.glassBottom,
                                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -325,7 +322,7 @@ fun SettingsScreen(
                                     ) {
                                         Box(modifier = Modifier.size(16.dp).clip(CircleShape).background(swatchColor))
                                         Text(
-                                            text = palette.label.substringBefore(" "),
+                                            text = palette.label,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface,

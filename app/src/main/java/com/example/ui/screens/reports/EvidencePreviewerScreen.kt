@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,12 +23,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Description
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -54,6 +58,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -74,12 +79,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -103,6 +110,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 
 enum class EvidenceVerdict {
     PASS,
@@ -125,6 +133,7 @@ fun EvidencePreviewerScreen(
     initialIndex: Int = 0,
     showModerationControls: Boolean = true,
     onResolveSignedUrl: suspend (String) -> Result<String>,
+    onResolveCachedFile: (suspend (String) -> Result<File>)? = null,
     onResolveHeaders: (String) -> Map<String, String> = { emptyMap() },
     onDownloadEvidence: ((EvidencePreviewItem) -> Unit)? = null,
     onVerdict: ((EvidencePreviewItem, EvidenceVerdict, String?) -> Unit)? = null,
@@ -165,6 +174,17 @@ fun EvidencePreviewerScreen(
             return@LaunchedEffect
         }
 
+        // 1. Check 2 GB persistent B2 device cache across all media types (images, video, audio, docs)
+        val cachedFile = withContext(Dispatchers.IO) {
+            MediaCacheManager.getCachedMediaFile(context, path)
+        }
+        if (cachedFile != null && cachedFile.exists()) {
+            resolvedUrls = resolvedUrls + (path to cachedFile.absolutePath)
+            isLoading = false
+            errorMessage = null
+            return@LaunchedEffect
+        }
+
         val activeType = normalizeEvidenceMediaType(activeItem?.mediaType.orEmpty(), path)
         if (activeType == "image") {
             val evKey = MediaCacheManager.evidenceCacheKey(path)
@@ -181,6 +201,19 @@ fun EvidencePreviewerScreen(
 
         isLoading = true
         errorMessage = null
+
+        // 2. Download-once via deduplicated B2 persistent cache if resolver is supplied
+        if (onResolveCachedFile != null && MediaCacheManager.isCacheableMediaPath(path)) {
+            val cachedRes = onResolveCachedFile(path).getOrNull()
+            if (cachedRes != null && cachedRes.exists()) {
+                resolvedUrls = resolvedUrls + (path to cachedRes.absolutePath)
+                isLoading = false
+                errorMessage = null
+                return@LaunchedEffect
+            }
+        }
+
+        // 3. Fallback to signed streaming URL
         onResolveSignedUrl(path)
             .onSuccess { url ->
                 val cleanUrl = url.trim()
@@ -288,9 +321,10 @@ fun EvidencePreviewerScaffold(
     var noteDraft by remember { mutableStateOf("") }
     var selectedVerdict by remember(activeIndex) { mutableStateOf<EvidenceVerdict?>(null) }
 
-    // Image inspection state (zoom 1.0x .. 4.0x + pan + reticle overlay + Coil load state)
+    // Image inspection state (zoom 1.0x .. 4.0x + container-clamped focal pan + reticle overlay + Coil load state)
     var imageScale by remember(activeIndex) { mutableFloatStateOf(1f) }
     var imageOffset by remember(activeIndex) { mutableStateOf(Offset.Zero) }
+    var imageCanvasSize by remember { mutableStateOf(IntSize.Zero) }
     var showAnnotationReticle by remember(activeIndex) { mutableStateOf(false) }
     var imageDecodeLoading by remember(activeIndex, activeUrl) { mutableStateOf(false) }
     var imageDecodeError by remember(activeIndex, activeUrl) { mutableStateOf<String?>(null) }
@@ -544,30 +578,48 @@ fun EvidencePreviewerScaffold(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .pointerInput(activeIndex) {
+                                        .onSizeChanged { imageCanvasSize = it }
+                                        .pointerInput(activeIndex, imageCanvasSize) {
                                             detectTapGestures(
-                                                onDoubleTap = {
+                                                onDoubleTap = { tapOffset ->
                                                     if (imageScale > 1.05f) {
                                                         imageScale = 1f
                                                         imageOffset = Offset.Zero
                                                     } else {
-                                                        imageScale = 2.5f
+                                                        val targetScale = 2.35f
+                                                        val center = Offset(
+                                                            x = imageCanvasSize.width / 2f,
+                                                            y = imageCanvasSize.height / 2f
+                                                        )
+                                                        val focal = tapOffset - center
+                                                        imageScale = targetScale
+                                                        imageOffset = clampImageOffset(
+                                                            offset = -focal * (targetScale - 1f),
+                                                            scale = targetScale,
+                                                            canvasWidth = imageCanvasSize.width,
+                                                            canvasHeight = imageCanvasSize.height
+                                                        )
                                                     }
                                                 }
                                             )
                                         }
-                                        .pointerInput(activeIndex) {
-                                            detectTransformGestures { _, pan, zoom, _ ->
+                                        .pointerInput(activeIndex, imageCanvasSize) {
+                                            detectTransformGestures { centroid, pan, zoom, _ ->
                                                 val nextScale = (imageScale * zoom).coerceIn(1f, 4f)
+                                                val factor = if (imageScale > 0f) nextScale / imageScale else 1f
+                                                val center = Offset(
+                                                    x = imageCanvasSize.width / 2f,
+                                                    y = imageCanvasSize.height / 2f
+                                                )
+                                                val focal = centroid - center
+                                                val unClamped = (imageOffset - focal) * factor + focal + pan
                                                 imageScale = nextScale
-                                                imageOffset = if (nextScale <= 1.02f) {
-                                                    Offset.Zero
-                                                } else {
-                                                    Offset(
-                                                        x = (imageOffset.x + pan.x).coerceIn(-650f, 650f),
-                                                        y = (imageOffset.y + pan.y).coerceIn(-650f, 650f)
-                                                    )
-                                                }
+                                                imageOffset = clampImageOffset(
+                                                    offset = unClamped,
+                                                    scale = nextScale,
+                                                    canvasWidth = imageCanvasSize.width,
+                                                    canvasHeight = imageCanvasSize.height
+                                                )
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -776,6 +828,7 @@ fun EvidencePreviewerScaffold(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .statusBarsPadding()
+                    .displayCutoutPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -892,6 +945,105 @@ fun EvidencePreviewerScaffold(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Floating Glass Zoom HUD Pill for Photos (- / % / + / Reset)
+                if (mediaType == "image" && !isLoading && errorMessage == null && !activeUrl.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .complianceGlassCard(28.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("evidence_zoom_hud"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = imageScale > 1.01f) {
+                                    val nextScale = (imageScale - 0.35f).coerceIn(1f, 4f)
+                                    imageScale = nextScale
+                                    imageOffset = clampImageOffset(
+                                        imageOffset,
+                                        nextScale,
+                                        imageCanvasSize.width,
+                                        imageCanvasSize.height
+                                    )
+                                }
+                                .testTag("evidence_zoom_out_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Remove,
+                                contentDescription = "Zoom out",
+                                tint = if (imageScale > 1.01f) p.textPrimary else p.textSecondary.copy(alpha = 0.45f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        Text(
+                            text = "${(imageScale * 100f).roundToInt()}%",
+                            color = p.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .padding(horizontal = 6.dp)
+                                .testTag("evidence_zoom_percent")
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = imageScale < 3.99f) {
+                                    val nextScale = (imageScale + 0.35f).coerceIn(1f, 4f)
+                                    imageScale = nextScale
+                                    imageOffset = clampImageOffset(
+                                        imageOffset,
+                                        nextScale,
+                                        imageCanvasSize.width,
+                                        imageCanvasSize.height
+                                    )
+                                }
+                                .testTag("evidence_zoom_in_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Zoom in",
+                                tint = if (imageScale < 3.99f) p.textPrimary else p.textSecondary.copy(alpha = 0.45f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        if (imageScale > 1.02f) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .background(p.tangerine.copy(alpha = 0.16f))
+                                    .border(1.dp, p.tangerine.copy(alpha = 0.4f), CircleShape)
+                                    .clickable {
+                                        imageScale = 1f
+                                        imageOffset = Offset.Zero
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .testTag("evidence_zoom_reset_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Reset",
+                                    color = p.tangerine,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Multi-evidence thumbnail switcher strip (renders real photo previews when resolved)
                 if (items.size > 1) {
                     LazyRow(
@@ -999,8 +1151,14 @@ fun EvidencePreviewerScaffold(
                                     }
                                 }
                                 "image" -> {
-                                    imageScale = (1f + next * 3f).coerceIn(1f, 4f)
-                                    if (imageScale <= 1.02f) imageOffset = Offset.Zero
+                                    val nextScale = (1f + next * 3f).coerceIn(1f, 4f)
+                                    imageScale = nextScale
+                                    imageOffset = clampImageOffset(
+                                        imageOffset,
+                                        nextScale,
+                                        imageCanvasSize.width,
+                                        imageCanvasSize.height
+                                    )
                                 }
                             }
                         },
@@ -1171,6 +1329,21 @@ fun EvidencePreviewerScaffold(
             }
         )
     }
+}
+
+internal fun clampImageOffset(
+    offset: Offset,
+    scale: Float,
+    canvasWidth: Int,
+    canvasHeight: Int
+): Offset {
+    if (scale <= 1.02f || canvasWidth <= 0 || canvasHeight <= 0) return Offset.Zero
+    val maxX = ((scale - 1f) * canvasWidth) / 2f
+    val maxY = ((scale - 1f) * canvasHeight) / 2f
+    return Offset(
+        x = offset.x.coerceIn(-maxX, maxX),
+        y = offset.y.coerceIn(-maxY, maxY)
+    )
 }
 
 @Composable

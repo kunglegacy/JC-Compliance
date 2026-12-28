@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,7 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -67,7 +66,7 @@ import com.example.data.model.TermAnalysisResult
 import com.example.data.model.TermAnalysisSnapshot
 import com.example.domain.AuthoritativeAnalysisBuilder
 import com.example.ui.components.GlassCard
-import com.example.ui.components.MicroLabel
+import com.example.ui.components.complianceGlassCard
 import com.example.ui.theme.ComplianceTheme
 import java.util.Locale
 
@@ -121,250 +120,245 @@ fun AnalysisHeroGlassHeader(
         }
     }
 
-    GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 28.dp, contentPadding = 0.dp) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Canvas(modifier = Modifier.matchParentSize()) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(primary.copy(alpha = 0.16f), Color.Transparent),
-                        center = Offset(size.width * 0.92f, size.height * 0.12f),
-                        radius = size.maxDimension * 0.65f
-                    )
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Clean frameless top header matching Exceptions & Drafts
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = (if (isAdmin) "EXECUTIVE INTELLIGENCE • $sessionLabel" else "PERSONAL AUDIT LENS • $sessionLabel"),
+                    color = p.textSecondary,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.2.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(ext.indigo.copy(alpha = 0.14f), Color.Transparent),
-                        center = Offset(size.width * 0.1f, size.height * 0.9f),
-                        radius = size.maxDimension * 0.5f
-                    )
+                Text(
+                    text = if (isAdmin) "Compliance Analysis" else "My Compliance Insights",
+                    color = p.textPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Column(
+            Spacer(Modifier.width(10.dp))
+
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .height(44.dp)
+                    .shadow(14.dp, CircleShape, spotColor = p.tangerine.copy(alpha = 0.45f))
+                    .clip(CircleShape)
+                    .background(Brush.horizontalGradient(listOf(p.tangerine, p.tangerineEnd)))
+                    .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
+                    .clickable(enabled = !isRefreshing, onClick = onSyncDatabase)
+                    .testTag("analytics_sync_button")
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        MicroLabel(
-                            text = if (isAdmin) "Executive Intelligence • $sessionLabel" else "Personal Audit Lens • $sessionLabel",
-                            color = primary
-                        )
-                        Text(
-                            text = if (isAdmin) "Compliance Analysis" else "My Compliance Insights",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (isAdmin) {
-                                "Authoritative evaluation across ${analysis.grandTotals.staffDenominator} active staff."
-                            } else {
-                                "Authoritative metrics scoped to reports submitted under your account."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                Icon(
+                    imageVector = Icons.Default.Sync,
+                    contentDescription = "Sync database",
+                    tint = onAccent,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .then(if (isRefreshing) Modifier.rotate(spinAngle) else Modifier)
+                )
+                Text(
+                    text = if (isRefreshing) "Syncing" else "Sync",
+                    color = onAccent,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+            }
+        }
 
-                    Spacer(Modifier.width(10.dp))
+        Text(
+            text = if (isAdmin) {
+                "Authoritative evaluation across ${analysis.grandTotals.staffDenominator} active staff."
+            } else {
+                "Authoritative metrics scoped to reports submitted under your account."
+            },
+            color = p.textSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
 
-                    Row(
-                        modifier = Modifier
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(ext.glassTop)
-                            .border(1.dp, ext.glassRimStart, RoundedCornerShape(14.dp))
-                            .clickable(enabled = !isRefreshing, onClick = onSyncDatabase)
-                            .testTag("analytics_sync_button")
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Sync,
-                            contentDescription = "Sync database",
-                            tint = primary,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .then(if (isRefreshing) Modifier.rotate(spinAngle) else Modifier)
-                        )
-                        Text(
-                            text = if (isRefreshing) "Syncing" else "Sync",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(sourceBadgeColor.copy(alpha = 0.14f))
+                    .border(1.dp, sourceBadgeColor.copy(alpha = 0.32f), CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(sourceBadgeColor)
+                )
+                Text(
+                    text = sourceBadgeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = sourceBadgeColor
+                )
+            }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(sourceBadgeColor.copy(alpha = 0.14f))
-                            .border(1.dp, sourceBadgeColor.copy(alpha = 0.35f), RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(sourceBadgeColor)
-                        )
-                        Text(
-                            text = sourceBadgeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = sourceBadgeColor
-                        )
-                    }
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(p.trackFill)
+                    .border(1.dp, ext.glassRimEnd, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = "Period: $periodLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = p.textPrimary
+                )
+            }
+        }
 
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(p.trackFill)
-                            .border(1.dp, ext.glassRimEnd, RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = "Period: $periodLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+        // Frosted glass segmented term switcher matching Exceptions & Drafts
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .complianceGlassCard(50.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val termChoices = AuthoritativeAnalysisBuilder.CANONICAL_TERMS + "ALL"
+            termChoices.forEach { termKey ->
+                val isSelected = selectedTerm.equals(termKey, ignoreCase = true)
+                val label = if (termKey == "ALL") "All Terms" else termKey
+                val rawCount = if (termKey == "ALL") allReports.size else allReports.count { it.term.equals(termKey, true) }
+                val hasSnap = termKey != "ALL" && snapshots.any { it.term.equals(termKey, true) && it.isVerified }
+
+                val dotColor = when {
+                    rawCount > 0 -> ext.emerald
+                    hasSnap -> ext.indigo
+                    else -> p.textSecondary.copy(alpha = 0.45f)
                 }
 
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .height(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelected) Brush.horizontalGradient(listOf(p.tangerine, p.tangerineEnd))
+                            else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                        )
+                        .clickable { onSelectTerm(termKey) }
+                        .testTag("analytics_term_${termKey.lowercase(Locale.US).replace(" ", "_")}")
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val termChoices = AuthoritativeAnalysisBuilder.CANONICAL_TERMS + "ALL"
-                    termChoices.forEach { termKey ->
-                        val isSelected = selectedTerm.equals(termKey, ignoreCase = true)
-                        val label = if (termKey == "ALL") "All Terms" else termKey
-                        val rawCount = if (termKey == "ALL") allReports.size else allReports.count { it.term.equals(termKey, true) }
-                        val hasSnap = termKey != "ALL" && snapshots.any { it.term.equals(termKey, true) && it.isVerified }
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) onAccent else dotColor)
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (isSelected) onAccent else p.textSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
 
-                        val dotColor = when {
-                            rawCount > 0 -> ext.emerald
-                            hasSnap -> ext.indigo
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isSelected) primary else ext.glassBottom)
-                                .border(
-                                    1.dp,
-                                    if (isSelected) primary.copy(alpha = 0.9f) else p.borderBottom,
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .clickable { onSelectTerm(termKey) }
-                                .testTag("analytics_term_${termKey.lowercase(Locale.US).replace(" ", "_")}")
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSelected) MaterialTheme.colorScheme.onPrimary else dotColor)
+        if (!analysis.isHydratedFromDurableSnapshot) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "ALL" to "All Time",
+                    "MONTH" to "This Month",
+                    "DAYS_30" to "Last 30d",
+                    "WEEK" to "This Week",
+                    "CUSTOM" to "Custom Range"
+                ).forEach { (key, label) ->
+                    val active = datePreset == key
+                    Box(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(CircleShape)
+                            .background(if (active) primary.copy(alpha = 0.16f) else p.trackFill)
+                            .border(
+                                1.dp,
+                                if (active) primary.copy(alpha = 0.65f) else p.borderBottom,
+                                CircleShape
                             )
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                            .clickable { onSelectPreset(key) }
+                            .testTag("analytics_preset_${key.lowercase(Locale.US)}")
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) primary else p.textSecondary
+                        )
                     }
                 }
+            }
 
-                if (!analysis.isHydratedFromDurableSnapshot) {
-                    Row(
+            AnimatedVisibility(visible = datePreset == "CUSTOM") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AnalyticsCalendarDateField(
+                        label = "FROM DATE",
+                        value = customStart,
+                        onOpenPicker = onPickStartDate,
+                        onClear = onClearStartDate,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            "ALL" to "All Time",
-                            "MONTH" to "This Month",
-                            "DAYS_30" to "Last 30d",
-                            "WEEK" to "This Week",
-                            "CUSTOM" to "Custom Range"
-                        ).forEach { (key, label) ->
-                            val active = datePreset == key
-                            Box(
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (active) primary.copy(alpha = 0.16f) else p.trackFill)
-                                    .border(
-                                        1.dp,
-                                        if (active) primary.copy(alpha = 0.65f) else p.borderBottom,
-                                        RoundedCornerShape(50)
-                                    )
-                                    .clickable { onSelectPreset(key) }
-                                    .testTag("analytics_preset_${key.lowercase(Locale.US)}")
-                                    .padding(horizontal = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(visible = datePreset == "CUSTOM") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AnalyticsCalendarDateField(
-                                label = "FROM DATE",
-                                value = customStart,
-                                onOpenPicker = onPickStartDate,
-                                onClear = onClearStartDate,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("analytics_from_date")
-                            )
-                            AnalyticsCalendarDateField(
-                                label = "TO DATE",
-                                value = customEnd,
-                                onOpenPicker = onPickEndDate,
-                                onClear = onClearEndDate,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("analytics_to_date")
-                            )
-                        }
-                    }
+                            .weight(1f)
+                            .testTag("analytics_from_date")
+                    )
+                    AnalyticsCalendarDateField(
+                        label = "TO DATE",
+                        value = customEnd,
+                        onOpenPicker = onPickEndDate,
+                        onClear = onClearEndDate,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("analytics_to_date")
+                    )
                 }
             }
         }

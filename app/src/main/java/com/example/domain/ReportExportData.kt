@@ -267,15 +267,35 @@ object ReportExportData {
         return null
     }
 
+    val EXCLUDED_DOWNLOAD_STATUSES: Set<String> = setOf(
+        "UNSEEN",
+        "PENDING REVIEW",
+        "PENDING_REVIEW",
+        "FLAGGED",
+        "ACTION_REQUIRED",
+        "ACTION REQUIRED",
+        "ACTION NEEDED",
+        "ACTION_NEEDED",
+        "ESCALATED",
+        "REJECTED",
+        "DECLINED",
+        "DISMISSED",
+        "CLOSED",
+        "COMPLIANT"
+    )
+
     /**
      * Audit & Download Eligibility Guard:
-     * Excludes any unverified/problematic record (UNSEEN, not yet marked seen, FLAGGED,
-     * ACTION_REQUIRED, or REJECTED) from official downloadable dossiers.
+     * Excludes any unverified/problematic or closed/non-exception record (UNSEEN, not yet marked seen,
+     * FLAGGED, ACTION_REQUIRED, REJECTED, CLOSED, or COMPLIANT) from official downloadable dossiers.
      */
     fun isExportEligible(report: ComplianceReport): Boolean {
-        if (!report.isSeen) return false
+        if (!report.isSeen || report.isFlagged) return false
         val review = report.reviewStatus.trim().uppercase(Locale.US)
-        if (review == "UNSEEN" || review == "FLAGGED") return false
+        val rawStatus = report.rawStatusKey.trim().uppercase(Locale.US)
+        if (review in EXCLUDED_DOWNLOAD_STATUSES || rawStatus in EXCLUDED_DOWNLOAD_STATUSES) {
+            return false
+        }
         if (report.status == ReportResolutionStatus.ACTION_REQUIRED ||
             report.status == ReportResolutionStatus.REJECTED
         ) {

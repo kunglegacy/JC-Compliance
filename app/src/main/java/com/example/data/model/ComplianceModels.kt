@@ -12,11 +12,11 @@ enum class ThemePreference(val key: String, val label: String) {
 }
 
 enum class AccentPalette(val key: String, val label: String) {
-    SOLAR("solar", "Solar Amber"),
-    SAPPHIRE("sapphire", "Sapphire"),
-    ROSE("rose", "Rose Quartz"),
-    AMETHYST("amethyst", "Amethyst"),
-    TITANIUM("titanium", "Titanium");
+    SOLAR("solar", "Orange"),
+    SAPPHIRE("sapphire", "Blue"),
+    ROSE("rose", "Pink"),
+    AMETHYST("amethyst", "Purple"),
+    TITANIUM("titanium", "Gray");
 
     companion object {
         fun fromKey(key: String?): AccentPalette =
@@ -240,7 +240,9 @@ data class ComplianceReport(
     val session: String? = null,
     val isGroupReport: Boolean = false,
     val groupMembers: List<GroupReportMember> = emptyList(),
-    val exceptionTags: List<String> = emptyList()
+    val exceptionTags: List<String> = emptyList(),
+    val isFlagged: Boolean = false,
+    val rawStatusKey: String = status.key
 ) {
     val isPending: Boolean
         get() = status == ReportResolutionStatus.PENDING
@@ -274,7 +276,13 @@ data class ReportEvidenceAttachment(
     val pathOrUri: String,
     val mediaType: String, // image | video | audio | document
     val displayName: String,
-    val isExistingCloud: Boolean = false
+    val isExistingCloud: Boolean = false,
+    val alreadyCompressed: Boolean = false,
+    val originalBytes: Long = 0L,
+    val compressedBytes: Long = 0L,
+    val reductionPercent: Int = 0,
+    val isOptimizing: Boolean = false,
+    val thumbnailPath: String? = null
 )
 
 data class AppNotificationRecord(
@@ -295,7 +303,8 @@ data class DraftMediaItem(
     val id: String,
     val pathOrUri: String,
     val mediaType: String,
-    val capturedAtLabel: String
+    val capturedAtLabel: String,
+    val alreadyCompressed: Boolean = false
 )
 
 enum class ReportFormMode {
@@ -504,17 +513,20 @@ data class SupabaseConfig(
     val anonKey: String,
     val apiBaseUrl: String = ""
 ) {
+    val normalizedUrl: String
+        get() = normalizeOriginUrl(url).ifBlank { url.trim().trimEnd('/') }
+
     val isConfigured: Boolean
-        get() = url.isNotBlank() &&
-            !url.contains("your-project-id", ignoreCase = true) &&
-            !url.contains("placeholder", ignoreCase = true) &&
+        get() = normalizedUrl.isNotBlank() &&
+            !normalizedUrl.contains("your-project-id", ignoreCase = true) &&
+            !normalizedUrl.contains("placeholder", ignoreCase = true) &&
             anonKey.isNotBlank() &&
             !anonKey.contains("your_key_here", ignoreCase = true) &&
             !anonKey.contains("your-anon", ignoreCase = true) &&
             !anonKey.contains("placeholder", ignoreCase = true)
 
     val normalizedApiBaseUrl: String
-        get() = apiBaseUrl.trim().trimEnd('/')
+        get() = normalizeOriginUrl(apiBaseUrl)
 
     val isB2Configured: Boolean
         get() = isConfigured &&
@@ -522,7 +534,34 @@ data class SupabaseConfig(
             (normalizedApiBaseUrl.startsWith("https://", ignoreCase = true) ||
                 normalizedApiBaseUrl.startsWith("http://", ignoreCase = true)) &&
             !normalizedApiBaseUrl.contains("your-web-backend", ignoreCase = true) &&
+            !normalizedApiBaseUrl.contains("your-web-app", ignoreCase = true) &&
             !normalizedApiBaseUrl.contains("example.com", ignoreCase = true) &&
             !normalizedApiBaseUrl.contains("placeholder", ignoreCase = true)
+
+    companion object {
+        fun normalizeOriginUrl(raw: String): String {
+            val cleaned = raw.trim().trim('"', '\'', ' ')
+            if (cleaned.isBlank()) return ""
+            val lower = cleaned.lowercase()
+            val withScheme = when {
+                lower.startsWith("https://") || lower.startsWith("http://") -> cleaned
+                lower.startsWith("localhost") ||
+                    lower.startsWith("127.0.0.1") ||
+                    lower.startsWith("10.") ||
+                    lower.startsWith("192.168.") -> "http://$cleaned"
+                else -> "https://$cleaned"
+            }
+            return try {
+                val uri = java.net.URI(withScheme)
+                val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" } ?: return ""
+                val authority = uri.rawAuthority?.trim()?.takeIf {
+                    it.isNotBlank() && (it.contains(".") || it.startsWith("localhost"))
+                } ?: return withScheme.trimEnd('/')
+                "$scheme://$authority"
+            } catch (_: Exception) {
+                withScheme.trimEnd('/')
+            }
+        }
+    }
 }
 

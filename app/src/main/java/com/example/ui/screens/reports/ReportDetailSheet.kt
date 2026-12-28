@@ -65,6 +65,7 @@ import com.example.ui.components.ResolutionBadge
 import com.example.ui.components.SeenBadge
 import com.example.ui.components.glassFieldColors
 import com.example.ui.theme.ComplianceTheme
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,6 +82,7 @@ fun ReportDetailSheet(
     onEdit: (ComplianceReport) -> Unit,
     onDelete: (ComplianceReport) -> Unit,
     onResolveSignedUrl: suspend (String) -> Result<String>,
+    onResolveCachedFile: (suspend (String) -> Result<File>)? = null,
     onResolveMediaHeaders: (String) -> Map<String, String> = { emptyMap() },
     onDownloadEvidence: ((String, String) -> Unit)? = null,
     onSaveEvidenceFeedback: (ComplianceReport, Int, EvidenceVerdict, String?) -> Unit = { _, _, _, _ -> }
@@ -143,7 +145,7 @@ fun ReportDetailSheet(
             )
 
             GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp, contentPadding = 16.dp) {
-                MicroLabel("Compliance Check Cited")
+                MicroLabel("Compliance Category Cited")
                 Spacer(Modifier.height(4.dp))
                 Text(report.complianceCheck, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 if (report.isGroupReport && report.groupMembers.isNotEmpty()) {
@@ -478,6 +480,7 @@ fun ReportDetailSheet(
             items = viewerItems,
             showModerationControls = userRole.isSuperAdmin,
             onResolveSignedUrl = onResolveSignedUrl,
+            onResolveCachedFile = onResolveCachedFile,
             onResolveHeaders = onResolveMediaHeaders,
             onDownloadEvidence = onDownloadEvidence?.let { handler ->
                 { item -> handler(item.storedPath, item.title) }

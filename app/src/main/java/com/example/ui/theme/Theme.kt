@@ -140,6 +140,14 @@ val AppShapes = Shapes(
     extraLarge = RoundedCornerShape(30.dp)
 )
 
+fun accentPrimaryColor(palette: AccentPalette, isDark: Boolean): Color = when (palette) {
+    AccentPalette.SOLAR -> if (isDark) TangerineDark else TangerineLight
+    AccentPalette.SAPPHIRE -> if (isDark) SapphirePrimaryDark else SapphirePrimaryLight
+    AccentPalette.ROSE -> if (isDark) RoseAccentDark else RoseAccentLight
+    AccentPalette.AMETHYST -> if (isDark) AmethystAccentDark else AmethystAccentLight
+    AccentPalette.TITANIUM -> if (isDark) TitaniumAccentDark else TitaniumAccentLight
+}
+
 @Composable
 fun JCBestTheme(
     themePreference: ThemePreference = ThemePreference.DARK,
@@ -152,31 +160,32 @@ fun JCBestTheme(
         ThemePreference.SYSTEM -> isSystemInDarkTheme()
     }
 
+    val resolvedPrimary = accentPrimaryColor(accentPalette, isDark)
     val (primary, onPrimary, primaryContainer, onPrimaryContainer, glowTint) = when (accentPalette) {
         AccentPalette.SOLAR -> if (isDark) {
-            listOf(TangerineDark, Color.White, SolarContainerDark, Color(0xFFFFB08E), TangerineDark)
+            listOf(resolvedPrimary, Color.White, SolarContainerDark, Color(0xFFFFB08E), resolvedPrimary)
         } else {
-            listOf(TangerineLight, Color.White, SolarContainerLight, Color(0xFF7C2D12), TangerineLight)
+            listOf(resolvedPrimary, Color.White, SolarContainerLight, Color(0xFF7C2D12), resolvedPrimary)
         }
         AccentPalette.SAPPHIRE -> if (isDark) {
-            listOf(SapphirePrimaryDark, Color(0xFF0A0C10), SapphireContainerDark, Color(0xFFDBEAFE), SapphirePrimaryDark)
+            listOf(resolvedPrimary, Color(0xFF0A0C10), SapphireContainerDark, Color(0xFFDBEAFE), resolvedPrimary)
         } else {
-            listOf(SapphirePrimaryLight, Color.White, SapphireContainerLight, Color(0xFF1E3A8A), SapphirePrimaryLight)
+            listOf(resolvedPrimary, Color.White, SapphireContainerLight, Color(0xFF1E3A8A), resolvedPrimary)
         }
         AccentPalette.ROSE -> if (isDark) {
-            listOf(RoseAccentDark, Color(0xFF0A0C10), RoseContainerDark, Color(0xFFFFE4E6), RoseAccentDark)
+            listOf(resolvedPrimary, Color(0xFF0A0C10), RoseContainerDark, Color(0xFFFFE4E6), resolvedPrimary)
         } else {
-            listOf(RoseAccentLight, Color.White, RoseContainerLight, Color(0xFF881337), RoseAccentLight)
+            listOf(resolvedPrimary, Color.White, RoseContainerLight, Color(0xFF881337), resolvedPrimary)
         }
         AccentPalette.AMETHYST -> if (isDark) {
-            listOf(AmethystAccentDark, Color(0xFF0A0C10), AmethystContainerDark, Color(0xFFEDE9FE), AmethystAccentDark)
+            listOf(resolvedPrimary, Color(0xFF0A0C10), AmethystContainerDark, Color(0xFFEDE9FE), resolvedPrimary)
         } else {
-            listOf(AmethystAccentLight, Color.White, AmethystContainerLight, Color(0xFF4C1D95), AmethystAccentLight)
+            listOf(resolvedPrimary, Color.White, AmethystContainerLight, Color(0xFF4C1D95), resolvedPrimary)
         }
         AccentPalette.TITANIUM -> if (isDark) {
-            listOf(TitaniumAccentDark, Color(0xFF0A0C10), TitaniumContainerDark, Color(0xFFF1F5F9), TitaniumAccentDark)
+            listOf(resolvedPrimary, Color(0xFF0A0C10), TitaniumContainerDark, Color(0xFFF1F5F9), resolvedPrimary)
         } else {
-            listOf(TitaniumAccentLight, Color.White, TitaniumContainerLight, Color(0xFF0F172A), Color(0xFF64748B))
+            listOf(resolvedPrimary, Color.White, TitaniumContainerLight, Color(0xFF0F172A), Color(0xFF64748B))
         }
     }.let { Tuple5(it[0], it[1], it[2], it[3], it[4]) }
 

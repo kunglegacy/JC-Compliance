@@ -151,9 +151,9 @@ class SecurePreferences(private val context: Context) {
         val storedUrl = prefs[Keys.SUPABASE_URL].orEmpty()
         val storedKey = prefs[Keys.SUPABASE_ANON_KEY].orEmpty()
         val storedApiBase = prefs[Keys.API_BASE_URL].orEmpty()
-        val effectiveUrl = firstValid(storedUrl, buildUrl).trimEnd('/')
+        val effectiveUrl = SupabaseConfig.normalizeOriginUrl(firstValid(storedUrl, buildUrl))
         val effectiveKey = firstValid(storedKey, buildKey)
-        val effectiveApiBase = firstValid(storedApiBase, buildApiBase).trimEnd('/')
+        val effectiveApiBase = SupabaseConfig.normalizeOriginUrl(firstValid(storedApiBase, buildApiBase))
 
         val userId = prefs[Keys.USER_ID].orEmpty()
         val email = prefs[Keys.USER_EMAIL].orEmpty()
@@ -211,9 +211,10 @@ class SecurePreferences(private val context: Context) {
 
     suspend fun saveSupabaseConfig(url: String, anonKey: String, apiBaseUrl: String = "") {
         context.dataStore.edit {
-            it[Keys.SUPABASE_URL] = url.trim().trimEnd('/')
-            it[Keys.SUPABASE_ANON_KEY] = anonKey.trim()
-            val cleanApiBase = apiBaseUrl.trim().trimEnd('/')
+            val cleanUrl = SupabaseConfig.normalizeOriginUrl(url).ifBlank { url.trim().trimEnd('/') }
+            it[Keys.SUPABASE_URL] = cleanUrl
+            it[Keys.SUPABASE_ANON_KEY] = anonKey.trim().trim('"', '\'')
+            val cleanApiBase = SupabaseConfig.normalizeOriginUrl(apiBaseUrl)
             if (isValidNonPlaceholder(cleanApiBase)) {
                 it[Keys.API_BASE_URL] = cleanApiBase
             } else if (apiBaseUrl.isBlank()) {

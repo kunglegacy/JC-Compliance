@@ -52,6 +52,7 @@ import com.example.domain.MediaCacheManager
 import com.example.domain.MediaCompressor
 import com.example.domain.OfflineAutoSubmitEngine
 import com.example.domain.PdfReportExporter
+import com.example.domain.ReportExportData
 import com.example.ui.screens.reports.EvidenceVerdict
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -109,7 +110,9 @@ data class ComplianceUiState(
     val savedFormDraft: ReportFormDraft? = null,
     val showResumeReportPrompt: Boolean = false,
     val accountSubScreen: String? = null, // null | "settings" | "change_password" | "password_reset" | "admin"
-    val adminSubScreen: String = "hub",    // "hub" | "officer_stats" | "staff_register" | "system_users" | "system_config"
+    val adminSubScreen: String = "hub",    // "hub" | "officer_stats" | "staff_register" | "classes_subjects" | "system_users" | "system_config"
+    val classesSyncedFromSupabase: Boolean = false,
+    val subjectsSyncedFromSupabase: Boolean = false,
     val lockCheckNonce: Long = 0L,
     val pendingNavigationReportId: String? = null,
     val storageProviderConfig: StorageProviderConfig? = null,
@@ -851,7 +854,7 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
                     compressionProgress = 0.15f
                 )
             }
-            val activeSession = ensureFreshSession(state.supabaseConfig, session)
+            var activeSession = ensureFreshSession(state.supabaseConfig, session)
             val compRes = MediaCompressor.compressAvatarUri(
                 context = getApplication(),
                 uri = imageUri,
@@ -872,12 +875,25 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
             }
             val previousAvatar = activeSession.avatarUrl.ifBlank { state.avatarUri }
             val upRes = try {
-                remoteRepo.uploadProfileAvatar(
+                var attempt = remoteRepo.uploadProfileAvatar(
                     config = state.supabaseConfig,
                     session = activeSession,
                     avatarFile = compressedFile,
                     previousAvatarPath = previousAvatar
                 )
+                if (attempt.isFailure && isUploadAuthFailure(attempt.exceptionOrNull())) {
+                    val refreshed = ensureFreshSession(state.supabaseConfig, activeSession, force = true)
+                    if (refreshed.accessToken.isNotBlank() && refreshed.accessToken != activeSession.accessToken) {
+                        activeSession = refreshed
+                        attempt = remoteRepo.uploadProfileAvatar(
+                            config = state.supabaseConfig,
+                            session = activeSession,
+                            avatarFile = compressedFile,
+                            previousAvatarPath = previousAvatar
+                        )
+                    }
+                }
+                attempt
             } finally {
                 runCatching { compressedFile.delete() }
             }
@@ -1241,12 +1257,12 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
             else currentSnapshot.staffList
         }
         val classesDeferred = viewModelScope.async {
-            if (needCatalogSync) remoteRepo.fetchClasses(config, activeSession.accessToken)
-            else currentSnapshot.classes
+            if (needCatalogSync) remoteRepo.fetchClassesLive(config, activeSession.accessToken)
+            else null
         }
         val subjectsDeferred = viewModelScope.async {
-            if (needCatalogSync) remoteRepo.fetchSubjects(config, activeSession.accessToken)
-            else currentSnapshot.subjects
+            if (needCatalogSync) remoteRepo.fetchSubjectsLive(config, activeSession.accessToken)
+            else null
         }
         val checksDeferred = viewModelScope.async {
             if (needCatalogSync) remoteRepo.fetchComplianceChecks(config, activeSession.accessToken)
@@ -1289,8 +1305,14 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
         val settings = settingsDeferred.await()
         val reportsRes = reportsDeferred.await()
         val staff = staffDeferred.await()
-        val classes = classesDeferred.await()
-        val subjects = subjectsDeferred.await()
+        val classesResult = classesDeferred.await()
+        val subjectsResult = subjectsDeferred.await()
+        val classesSynced = classesResult?.isSuccess ?: currentSnapshot.classesSyncedFromSupabase
+        val subjectsSynced = subjectsResult?.isSuccess ?: currentSnapshot.subjectsSyncedFromSupabase
+        val classes = classesResult?.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: currentSnapshot.classes.ifEmpty { ComplianceTaxonomy.defaultClasses }
+        val subjects = subjectsResult?.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: currentSnapshot.subjects.ifEmpty { ComplianceTaxonomy.defaultSubjects }
         val checks = checksDeferred.await()
         val fetchedProfile = profileDeferred.await()
         val users = usersDeferred.await()
@@ -1378,6 +1400,8 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
                 staffList = finalStaff,
                 classes = classes,
                 subjects = subjects,
+                classesSyncedFromSupabase = classesSynced,
+                subjectsSyncedFromSupabase = subjectsSynced,
                 serverCustomChecks = checks,
                 directorateUsers = finalUsers,
                 selectedReportForDetail = targetDetail,
@@ -1494,9 +1518,21 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
         knownReportSnapshots = reports.associate { it.id to it.status }
     }
 
-    private suspend fun ensureFreshSession(config: SupabaseConfig, current: UserSession): UserSession {
-        val refreshed = remoteRepo.refreshSession(config, current)
+    private suspend fun ensureFreshSession(
+        config: SupabaseConfig,
+        current: UserSession,
+        force: Boolean = false
+    ): UserSession {
+        val refreshed = remoteRepo.refreshSession(config, current, force = force)
         return refreshed.getOrNull()?.also { prefs.saveSession(it) } ?: current
+    }
+
+    private fun isUploadAuthFailure(err: Throwable?): Boolean {
+        val msg = err?.message.orEmpty()
+        return msg.contains("401", ignoreCase = true) ||
+            msg.contains("Unauthorized", ignoreCase = true) ||
+            msg.contains("Authentication rejected", ignoreCase = true) ||
+            msg.contains("Session expired", ignoreCase = true)
     }
 
     // ---------------------------------------------------------------------
@@ -1578,27 +1614,41 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
     ) {
         val userId = preferencesState.value.session?.userId.orEmpty()
         if (userId.isBlank()) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            draftRepo.saveFullFormDraft(
-                userId = userId,
-                existingDraftId = existingDraftId,
-                formDraft = formDraft,
-                attachments = attachments,
-                queueForAutoSubmit = false
+        val wasStandardMode = _uiState.value.reportFormMode == ReportFormMode.STANDARD
+        _uiState.update {
+            it.copy(
+                isLoading = true,
+                showReportForm = false,
+                reportFormMode = ReportFormMode.STANDARD,
+                editingReport = null,
+                convertingDraft = null,
+                convertingDraftMedia = emptyList(),
+                savedFormDraft = if (wasStandardMode) null else it.savedFormDraft,
+                showResumeReportPrompt = if (wasStandardMode) false else it.showResumeReportPrompt,
+                feedbackMessage = null,
+                isErrorFeedback = false
             )
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    showReportForm = false,
-                    reportFormMode = ReportFormMode.STANDARD,
-                    editingReport = null,
-                    convertingDraft = null,
-                    convertingDraftMedia = emptyList()
+        }
+        viewModelScope.launch {
+            try {
+                draftRepo.saveFullFormDraft(
+                    userId = userId,
+                    existingDraftId = existingDraftId,
+                    formDraft = formDraft,
+                    attachments = attachments,
+                    queueForAutoSubmit = false
                 )
+                if (wasStandardMode) {
+                    draftRepo.clearComposerFormDraft(userId)
+                }
+                _uiState.update { it.copy(isLoading = false) }
+                notifyMessage("Saved exception form to Offline Drafts.")
+                onComplete()
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                _uiState.update { it.copy(isLoading = false) }
+                notifyMessage(t.message ?: "Unable to save offline draft.", isError = true)
             }
-            notifyMessage("Saved exception form to Offline Drafts.")
-            onComplete()
         }
     }
 
@@ -1693,34 +1743,43 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
             groupMembers = normalizedMembers
         )
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            draftRepo.saveFullFormDraft(
-                userId = userId,
-                existingDraftId = sourceDraft?.id,
-                formDraft = draftPayload,
-                attachments = attachments,
-                queueForAutoSubmit = true
+        _uiState.update {
+            it.copy(
+                isLoading = true,
+                showReportForm = false,
+                reportFormMode = ReportFormMode.STANDARD,
+                editingReport = null,
+                convertingDraft = null,
+                convertingDraftMedia = emptyList(),
+                savedFormDraft = null,
+                showResumeReportPrompt = false,
+                feedbackMessage = null,
+                isErrorFeedback = false
             )
-            draftRepo.clearComposerFormDraft(userId)
-            ComplianceNotificationJobService.scheduleAutoSubmitJob(getApplication())
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    showReportForm = false,
-                    reportFormMode = ReportFormMode.STANDARD,
-                    editingReport = null,
-                    convertingDraft = null,
-                    convertingDraftMedia = emptyList(),
-                    savedFormDraft = null,
-                    showResumeReportPrompt = false
+        }
+
+        viewModelScope.launch {
+            try {
+                draftRepo.saveFullFormDraft(
+                    userId = userId,
+                    existingDraftId = sourceDraft?.id,
+                    formDraft = draftPayload,
+                    attachments = attachments,
+                    queueForAutoSubmit = true
                 )
+                draftRepo.clearComposerFormDraft(userId)
+                ComplianceNotificationJobService.scheduleAutoSubmitJob(getApplication())
+                _uiState.update { it.copy(isLoading = false) }
+                notifyMessage("Exception queued. It will submit automatically once you are back online.")
+                if (_uiState.value.isOnline) {
+                    flushQueuedSubmissionsIfOnline()
+                }
+                onComplete()
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                _uiState.update { it.copy(isLoading = false) }
+                notifyMessage(t.message ?: "Unable to queue exception.", isError = true)
             }
-            notifyMessage("Exception queued. It will submit automatically once you are back online.")
-            if (_uiState.value.isOnline) {
-                flushQueuedSubmissionsIfOnline()
-            }
-            onComplete()
         }
     }
 
@@ -1887,300 +1946,414 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, compressionProgress = null, compressionLabel = null) }
-            val activeSession = ensureFreshSession(config, session)
-            val reportNumber = existingReport?.reportNumber ?: remoteRepo.generateReportNumber()
-            val settings = _uiState.value.systemSettings
-            val activeWeek = AcademicWeekEngine.calculateAcademicWeek(settings).weekNumber
-
-            val finalUrls = mutableListOf<String>()
-            val finalTypes = mutableListOf<String>()
-
-            for ((index, att) in resolvedAttachments.withIndex()) {
-                if (att.isExistingCloud) {
-                    if (att.pathOrUri.isNotBlank()) {
-                        finalUrls.add(att.pathOrUri)
-                        finalTypes.add(att.mediaType.ifBlank { "image" })
-                    }
-                    continue
-                }
-
-                val isImage = att.mediaType.equals("image", ignoreCase = true)
-                val isVideo = att.mediaType.equals("video", ignoreCase = true)
-                val stepLabel = "Optimizing ${att.mediaType} ${index + 1}/${resolvedAttachments.size}..."
-                _uiState.update { it.copy(compressionLabel = stepLabel, compressionProgress = 0.05f) }
-
-                val compressedRes = when {
-                    isImage && att.pathOrUri.startsWith("/") ->
-                        MediaCompressor.compressImageFile(getApplication(), File(att.pathOrUri)) { p ->
-                            _uiState.update { it.copy(compressionProgress = p) }
-                        }
-                    isImage ->
-                        MediaCompressor.compressImageUri(getApplication(), Uri.parse(att.pathOrUri)) { p ->
-                            _uiState.update { it.copy(compressionProgress = p) }
-                        }
-                    isVideo && att.pathOrUri.startsWith("/") ->
-                        MediaCompressor.compressVideoFile(getApplication(), File(att.pathOrUri)) { p ->
-                            _uiState.update { it.copy(compressionProgress = p) }
-                        }
-                    isVideo ->
-                        MediaCompressor.compressVideoUri(getApplication(), Uri.parse(att.pathOrUri)) { p ->
-                            _uiState.update { it.copy(compressionProgress = p) }
-                        }
-                    else -> null
-                }
-
-                _uiState.update {
-                    it.copy(
-                        compressionLabel = "Uploading evidence ${index + 1}/${resolvedAttachments.size}...",
-                        compressionProgress = 0.92f
+        val uiSnapshot = _uiState.value
+        val isGroupSubmission = division == ComplianceDivision.ACADEMIC && isGroupReport && groupMembers.isNotEmpty()
+        val normalizedGroupMembers = if (isGroupSubmission) {
+            GroupReportHelpers.normalizeMembers(
+                members = groupMembers,
+                staffRoster = uiSnapshot.staffList,
+                classes = uiSnapshot.classes,
+                subjects = uiSnapshot.subjects
+            )
+        } else {
+            emptyList()
+        }
+        val resolvedStaff = when {
+            isGroupSubmission -> null
+            division == ComplianceDivision.CDS -> null
+            staff != null && isUuid(staff.id) -> staff
+            staff != null -> uiSnapshot.staffList.firstOrNull {
+                isUuid(it.id) && (
+                    (staff.staffCode.isNotBlank() && it.staffCode.equals(staff.staffCode, true)) ||
+                        it.name.equals(staff.name, true)
                     )
-                }
-
-                val compressedFile = compressedRes?.getOrNull()?.file
-                val compressedMime = compressedRes?.getOrNull()?.mimeType
-                val defaultMime = when (att.mediaType.lowercase()) {
-                    "image" -> "image/jpeg"
-                    "video" -> "video/mp4"
-                    "audio" -> "audio/mp4"
-                    else -> "application/octet-stream"
-                }
-
-                val reportScope = existingReport?.id?.takeIf { it.isNotBlank() } ?: reportNumber
-                val upResult = when {
-                    compressedFile != null && compressedFile.exists() ->
-                        remoteRepo.uploadEvidenceFile(
-                            config = config,
-                            token = activeSession.accessToken,
-                            reportNumber = reportNumber,
-                            file = compressedFile,
-                            mimeType = compressedMime ?: defaultMime,
-                            reportId = reportScope
-                        )
-                    att.pathOrUri.startsWith("/") -> {
-                        val rawFile = File(att.pathOrUri)
-                        remoteRepo.uploadEvidenceFile(
-                            config = config,
-                            token = activeSession.accessToken,
-                            reportNumber = reportNumber,
-                            file = rawFile,
-                            mimeType = defaultMime,
-                            reportId = reportScope
-                        )
-                    }
-                    else ->
-                        remoteRepo.uploadEvidenceUri(
-                            config = config,
-                            token = activeSession.accessToken,
-                            reportNumber = reportNumber,
-                            uri = Uri.parse(att.pathOrUri),
-                            fallbackMime = defaultMime,
-                            reportId = reportScope
-                        ).map { it.first }
-                }
-
-                if (upResult.isFailure) {
-                    _uiState.update { it.copy(isLoading = false, compressionLabel = null, compressionProgress = null) }
-                    notifyMessage(upResult.exceptionOrNull()?.message ?: "Evidence upload failed.", isError = true)
-                    return@launch
-                }
-                finalUrls.add(upResult.getOrThrow())
-                finalTypes.add(att.mediaType.ifBlank { "image" })
+            } ?: staff
+            else -> null
+        }
+        val backupDraft = if (existingReport == null) {
+            val resolvedBackupClass = if (isGroupSubmission) null else classroom?.let { cls ->
+                if (cls.id.equals("NONE", true) || cls.name.equals("None", true)) ComplianceTaxonomy.noneClassroom
+                else cls
             }
+            ReportFormDraft(
+                divisionKey = division.key,
+                targetType = if (isGroupSubmission) "division" else targetType,
+                staffId = resolvedStaff?.id,
+                staffCode = if (isGroupSubmission) "GROUP (${normalizedGroupMembers.size})" else resolvedStaff?.staffCode,
+                staffName = if (isGroupSubmission) normalizedGroupMembers.joinToString(", ") { it.staffName } else resolvedStaff?.name,
+                classId = resolvedBackupClass?.id,
+                className = if (isGroupSubmission) normalizedGroupMembers.joinToString(", ") { it.className } else resolvedBackupClass?.name,
+                subjectId = if (isGroupSubmission) null else subject?.id,
+                subjectName = if (isGroupSubmission) normalizedGroupMembers.joinToString(", ") { it.subjectName.ifBlank { "—" } } else subject?.name,
+                operationScope = operationScope,
+                opPersonOrLocation = assignedLocation.ifBlank { specificSubjectText },
+                studentNamesArm = if (division == ComplianceDivision.DISCIPLINE) specificSubjectText else "",
+                checkId = check?.id,
+                checkName = check?.name,
+                incidentDate = incidentDate.ifBlank { AcademicWeekEngine.todayIso() },
+                exceptionText = exceptionText.trim(),
+                effectText = effectText.trim(),
+                sourceDraftId = sourceDraft?.id,
+                hasUserEdited = true,
+                updatedAtMillis = System.currentTimeMillis(),
+                isGroupReport = isGroupSubmission,
+                groupMembers = normalizedGroupMembers
+            )
+        } else {
+            null
+        }
 
-            val finalEvidenceUrl = finalUrls.firstOrNull()
-            val finalEvidenceType = finalTypes.firstOrNull() ?: "none"
-            val finalEvidenceName = when {
-                finalUrls.isEmpty() -> null
-                finalUrls.size == 1 -> resolvedAttachments.firstOrNull()?.displayName ?: "Attached evidence"
-                else -> "${finalUrls.size} attached items"
-            }
+        // Close the report form immediately upon submit so the user never has to dismiss it manually.
+        _uiState.update { current ->
+            current.copy(
+                isLoading = true,
+                compressionProgress = null,
+                compressionLabel = if (resolvedAttachments.any { !it.isExistingCloud }) {
+                    "Preparing evidence for submission..."
+                } else {
+                    "Submitting compliance report..."
+                },
+                showReportForm = false,
+                reportFormMode = ReportFormMode.STANDARD,
+                editingReport = null,
+                convertingDraft = null,
+                convertingDraftMedia = emptyList(),
+                savedFormDraft = if (existingReport == null) null else current.savedFormDraft,
+                showResumeReportPrompt = if (existingReport == null) false else current.showResumeReportPrompt,
+                feedbackMessage = null,
+                isErrorFeedback = false
+            )
+        }
 
-            _uiState.update { it.copy(compressionLabel = "Saving compliance report...", compressionProgress = 0.98f) }
-
-            val uiSnapshot = _uiState.value
-            val isGroupSubmission = division == ComplianceDivision.ACADEMIC && isGroupReport && groupMembers.isNotEmpty()
-            val normalizedGroupMembers = if (isGroupSubmission) {
-                GroupReportHelpers.normalizeMembers(
-                    members = groupMembers,
-                    staffRoster = uiSnapshot.staffList,
-                    classes = uiSnapshot.classes,
-                    subjects = uiSnapshot.subjects
+        suspend fun preserveFailedSubmissionInDrafts(activeUserId: String): Boolean {
+            if (existingReport != null || backupDraft == null || activeUserId.isBlank()) return false
+            return runCatching {
+                draftRepo.saveFullFormDraft(
+                    userId = activeUserId,
+                    existingDraftId = sourceDraft?.id,
+                    formDraft = backupDraft,
+                    attachments = resolvedAttachments,
+                    queueForAutoSubmit = false
                 )
-            } else {
-                emptyList()
-            }
-            val resolvedStaff = when {
-                isGroupSubmission -> null
-                division == ComplianceDivision.CDS -> null
-                staff != null && isUuid(staff.id) -> staff
-                staff != null -> uiSnapshot.staffList.firstOrNull {
-                    isUuid(it.id) && (
-                        (staff.staffCode.isNotBlank() && it.staffCode.equals(staff.staffCode, true)) ||
-                            it.name.equals(staff.name, true)
-                        )
-                } ?: staff
-                else -> null
-            }
-            val resolvedStaffId = resolvedStaff?.id?.takeIf { isUuid(it) }
-            val effectiveTargetType = when {
-                isGroupSubmission -> "division"
-                division == ComplianceDivision.CDS -> "division"
-                division == ComplianceDivision.OPERATIONS && resolvedStaffId == null -> "division"
-                division == ComplianceDivision.DISCIPLINE && (targetType == "division" || resolvedStaffId == null) -> "division"
-                else -> "staff"
-            }
+            }.isSuccess
+        }
 
-            val isNoneClass = classroom?.id.equals("NONE", true) || classroom?.name.equals("None", true)
-            val resolvedClassId = when {
-                isGroupSubmission || isNoneClass -> null
-                else -> classroom?.id?.takeIf { isUuid(it) }
-                    ?: classroom?.name?.let { cName ->
-                        uiSnapshot.classes.firstOrNull { isUuid(it.id) && it.name.equals(cName, true) }?.id
+        viewModelScope.launch {
+            if (existingReport == null) {
+                runCatching { draftRepo.clearComposerFormDraft(session.userId) }
+            }
+            try {
+                var activeSession = ensureFreshSession(config, session)
+                val reportNumber = existingReport?.reportNumber ?: remoteRepo.generateReportNumber()
+                val settings = _uiState.value.systemSettings
+                val activeWeek = AcademicWeekEngine.calculateAcademicWeek(settings).weekNumber
+
+                val finalUrls = mutableListOf<String>()
+                val finalTypes = mutableListOf<String>()
+
+                for ((index, att) in resolvedAttachments.withIndex()) {
+                    if (att.isExistingCloud) {
+                        if (att.pathOrUri.isNotBlank()) {
+                            finalUrls.add(att.pathOrUri)
+                            finalTypes.add(att.mediaType.ifBlank { "image" })
+                        }
+                        continue
                     }
-            }
-            val resolvedSubjectId = if (isGroupSubmission) null else {
-                subject?.id?.takeIf { isUuid(it) }
-                    ?: subject?.name?.let { sName ->
-                        uiSnapshot.subjects.firstOrNull { isUuid(it.id) && it.name.equals(sName, true) }?.id
-                    }
-            }
-            val resolvedCheckId = check?.id?.trim()
-                ?.takeIf { it.isNotBlank() && !it.equals("CUSTOM", ignoreCase = true) }
 
-            val staffNameVal = when {
-                isGroupSubmission -> normalizedGroupMembers.joinToString(", ") { it.staffName }
-                resolvedStaff != null -> resolvedStaff.name
-                division == ComplianceDivision.OPERATIONS && specificSubjectText.isNotBlank() -> specificSubjectText.trim()
-                division == ComplianceDivision.OPERATIONS -> operationScope.ifBlank { "Operation" }
-                division == ComplianceDivision.DISCIPLINE && effectiveTargetType == "division" ->
-                    specificSubjectText.trim().ifBlank { "Student Decorum" }
-                division == ComplianceDivision.CDS -> "CDS Infrastructure"
-                else -> "Staff / Unit"
-            }
-            val actorDisplayName = state.customDisplayName.ifBlank { activeSession.displayName }.ifBlank { activeSession.email }
-            val safeEffectText = effectText.trim().ifBlank { "Operational or academic compliance impact noted." }
-
-            val payload = JSONObject().apply {
-                put("report_number", reportNumber)
-                put("reported_by", activeSession.userId)
-                put("reporter_id", activeSession.userId)
-                put("reporter_name", actorDisplayName)
-                put("reporting_officer", actorDisplayName)
-                put("reporter_role", activeSession.email)
-                put("incident_date", incidentDate)
-                put("date", incidentDate)
-                put("week_number", existingReport?.weekNumber ?: activeWeek)
-                put("term", existingReport?.term ?: settings.activeTerm)
-                put("division", division.dbValue)
-                put("department", resolvedStaff?.department ?: division.dbValue)
-                put("category", check?.name?.ifBlank { operationScope.ifBlank { division.label } } ?: operationScope.ifBlank { division.label })
-                put("target_type", effectiveTargetType)
-                if (resolvedCheckId != null) put("check_id", resolvedCheckId) else put("check_id", JSONObject.NULL)
-                put("compliance_check", check?.name ?: "General Compliance")
-                put("exception", exceptionText.trim())
-                put("exception_text", exceptionText.trim())
-                put("effect", safeEffectText)
-                put("effect_text", safeEffectText)
-                put("severity", "MEDIUM")
-                put("staff_id", resolvedStaffId ?: JSONObject.NULL)
-                put("staff_name", staffNameVal)
-                put("staff_code", resolvedStaff?.staffCode ?: JSONObject.NULL)
-                put("staff_category", resolvedStaff?.category ?: division.label)
-                put("staff_group", resolvedStaff?.staffGroup ?: operationScope.ifBlank { division.label })
-                put("role", resolvedStaff?.role ?: JSONObject.NULL)
-                put("assigned_location", assignedLocation.ifBlank { classroom?.name ?: "" })
-                put("class_id", resolvedClassId ?: JSONObject.NULL)
-                put("class_name", classroom?.name ?: JSONObject.NULL)
-                put("subject_id", resolvedSubjectId ?: JSONObject.NULL)
-                put("subject", subject?.name ?: JSONObject.NULL)
-                put("evidence_url", finalEvidenceUrl ?: JSONObject.NULL)
-                put("evidence_type", finalEvidenceType)
-                put("evidence_name", finalEvidenceName ?: JSONObject.NULL)
-                put("evidence_urls", JSONArray(finalUrls))
-                put("evidence_types", JSONArray(finalTypes))
-                if (existingReport == null) {
-                    put("status", ReportResolutionStatus.OPEN.key)
-                    put("review_status", "UNSEEN")
-                    put("is_seen", false)
-                    put("is_edited", false)
-                } else {
-                    put("is_edited", true)
-                    put("edited_at", java.time.Instant.now().toString())
-                }
-                if (isGroupSubmission) {
-                    GroupReportHelpers.applyGroupFieldsToPayload(this, normalizedGroupMembers)
-                } else if (existingReport?.isGroupReport == true) {
-                    put("is_group_report", false)
-                    put("group_members", JSONArray())
-                    put("exception_tags", JSONArray())
-                }
-            }
-
-            val result = if (existingReport != null) {
-                remoteRepo.updateReport(config, activeSession.accessToken, existingReport.id, payload)
-            } else {
-                remoteRepo.createReport(config, activeSession, payload)
-            }
-
-            result.onSuccess { saved ->
-                if (sourceDraft != null) {
-                    draftRepo.deleteDraft(activeSession.userId, sourceDraft.id, deleteMediaFile = cleanDraftMediaOnComplete)
-                }
-                if (existingReport == null) {
-                    prefs.saveLastSubmittedReportDate(activeSession.userId, AcademicWeekEngine.todayIso())
-                    draftRepo.clearComposerFormDraft(activeSession.userId)
-                    remoteRepo.insertNotificationBestEffort(
-                        config = config,
-                        token = activeSession.accessToken,
-                        recipientUserId = null,
-                        recipientRole = "super_admin",
-                        type = "NEW_SUBMISSION",
-                        title = "New Compliance Exception",
-                        body = "$actorDisplayName has submitted a new exception (${saved.complianceCheck.ifBlank { saved.reportNumber }}). Please review.",
-                        reportId = saved.id,
-                        reportNumber = saved.reportNumber,
-                        actorName = actorDisplayName
-                    )
-                } else {
-                    val previousCloudPaths = (existingReport.evidenceUrls + listOfNotNull(existingReport.evidenceUrl))
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() }
-                        .distinct()
-                    val removedPaths = previousCloudPaths.filterNot { it in finalUrls }
-                    removedPaths.forEach { oldPath ->
-                        runCatching {
-                            remoteRepo.deleteEvidenceMedia(config, activeSession.accessToken, oldPath)
+                    val isImage = att.mediaType.equals("image", ignoreCase = true)
+                    val isVideo = att.mediaType.equals("video", ignoreCase = true)
+                    val isPreOptimized = att.alreadyCompressed &&
+                        att.pathOrUri.startsWith("/") &&
+                        File(att.pathOrUri).exists()
+                    val compressedRes = if (isPreOptimized) {
+                        null
+                    } else {
+                        val stepLabel = "Optimizing ${att.mediaType} ${index + 1}/${resolvedAttachments.size}..."
+                        _uiState.update { it.copy(compressionLabel = stepLabel, compressionProgress = 0.05f) }
+                        when {
+                            isImage && att.pathOrUri.startsWith("/") ->
+                                MediaCompressor.compressImageFile(getApplication(), File(att.pathOrUri)) { p ->
+                                    _uiState.update { it.copy(compressionProgress = p) }
+                                }
+                            isImage ->
+                                MediaCompressor.compressImageUri(getApplication(), Uri.parse(att.pathOrUri)) { p ->
+                                    _uiState.update { it.copy(compressionProgress = p) }
+                                }
+                            isVideo && att.pathOrUri.startsWith("/") ->
+                                MediaCompressor.compressVideoFile(getApplication(), File(att.pathOrUri)) { p ->
+                                    _uiState.update { it.copy(compressionProgress = p) }
+                                }
+                            isVideo ->
+                                MediaCompressor.compressVideoUri(getApplication(), Uri.parse(att.pathOrUri)) { p ->
+                                    _uiState.update { it.copy(compressionProgress = p) }
+                                }
+                            else -> null
                         }
                     }
-                    knownReportSnapshots = (knownReportSnapshots.orEmpty()) + (saved.id to saved.status)
+
+                    _uiState.update {
+                        it.copy(
+                            compressionLabel = "Uploading evidence ${index + 1}/${resolvedAttachments.size}...",
+                            compressionProgress = 0.92f
+                        )
+                    }
+
+                    val compressedFile = compressedRes?.getOrNull()?.file
+                    val compressedMime = compressedRes?.getOrNull()?.mimeType
+                    val precomputedThumbBytes = runCatching {
+                        val thumbFile = compressedRes?.getOrNull()?.thumbnailFile
+                            ?: att.thumbnailPath?.takeIf { it.isNotBlank() }?.let(::File)
+                        thumbFile?.takeIf { it.exists() && it.length() > 0L }?.readBytes()
+                    }.getOrNull()
+                    val defaultMime = when (att.mediaType.lowercase()) {
+                        "image" -> "image/jpeg"
+                        "video" -> "video/mp4"
+                        "audio" -> "audio/mp4"
+                        else -> "application/octet-stream"
+                    }
+
+                    val reportScope = existingReport?.id?.takeIf { it.isNotBlank() } ?: reportNumber
+                    suspend fun performUpload(token: String): Result<String> = when {
+                        compressedFile != null && compressedFile.exists() ->
+                            remoteRepo.uploadEvidenceFile(
+                                config = config,
+                                token = token,
+                                reportNumber = reportNumber,
+                                file = compressedFile,
+                                mimeType = compressedMime ?: defaultMime,
+                                reportId = reportScope,
+                                precomputedThumbBytes = precomputedThumbBytes
+                            )
+                        att.pathOrUri.startsWith("/") -> {
+                            val rawFile = File(att.pathOrUri)
+                            remoteRepo.uploadEvidenceFile(
+                                config = config,
+                                token = token,
+                                reportNumber = reportNumber,
+                                file = rawFile,
+                                mimeType = defaultMime,
+                                reportId = reportScope,
+                                precomputedThumbBytes = precomputedThumbBytes
+                            )
+                        }
+                        else ->
+                            remoteRepo.uploadEvidenceUri(
+                                config = config,
+                                token = token,
+                                reportNumber = reportNumber,
+                                uri = Uri.parse(att.pathOrUri),
+                                fallbackMime = defaultMime,
+                                reportId = reportScope
+                            ).map { it.first }
+                    }
+
+                    var upResult = performUpload(activeSession.accessToken)
+                    if (upResult.isFailure && isUploadAuthFailure(upResult.exceptionOrNull())) {
+                        val refreshed = ensureFreshSession(config, activeSession, force = true)
+                        if (refreshed.accessToken.isNotBlank() && refreshed.accessToken != activeSession.accessToken) {
+                            activeSession = refreshed
+                            upResult = performUpload(activeSession.accessToken)
+                        }
+                    }
+
+                    if (upResult.isFailure) {
+                        val savedInDrafts = preserveFailedSubmissionInDrafts(activeSession.userId)
+                        _uiState.update { it.copy(isLoading = false, compressionLabel = null, compressionProgress = null) }
+                        val baseMsg = upResult.exceptionOrNull()?.message ?: "Evidence upload failed."
+                        notifyMessage(
+                            if (savedInDrafts) "$baseMsg Saved to Offline Drafts." else baseMsg,
+                            isError = true
+                        )
+                        return@launch
+                    }
+                    finalUrls.add(upResult.getOrThrow())
+                    finalTypes.add(att.mediaType.ifBlank { "image" })
                 }
-                val updatedList = if (existingReport != null) {
-                    _uiState.value.reports.map { if (it.id == saved.id) saved else it }
+
+                val finalEvidenceUrl = finalUrls.firstOrNull()
+                val finalEvidenceType = finalTypes.firstOrNull() ?: "none"
+                val finalEvidenceName = when {
+                    finalUrls.isEmpty() -> null
+                    finalUrls.size == 1 -> resolvedAttachments.firstOrNull()?.displayName ?: "Attached evidence"
+                    else -> "${finalUrls.size} attached items"
+                }
+
+                _uiState.update { it.copy(compressionLabel = "Saving compliance report...", compressionProgress = 0.98f) }
+
+                val latestSnapshot = _uiState.value
+                val resolvedStaffId = resolvedStaff?.id?.takeIf { isUuid(it) }
+                val effectiveTargetType = when {
+                    isGroupSubmission -> "division"
+                    division == ComplianceDivision.CDS -> "division"
+                    division == ComplianceDivision.OPERATIONS && resolvedStaffId == null -> "division"
+                    division == ComplianceDivision.DISCIPLINE && (targetType == "division" || resolvedStaffId == null) -> "division"
+                    else -> "staff"
+                }
+
+                val isNoneClass = classroom?.id.equals("NONE", true) || classroom?.name.equals("None", true)
+                val resolvedClassId = when {
+                    isGroupSubmission || isNoneClass -> null
+                    else -> classroom?.id?.takeIf { isUuid(it) }
+                        ?: classroom?.name?.let { cName ->
+                            latestSnapshot.classes.firstOrNull { isUuid(it.id) && it.name.equals(cName, true) }?.id
+                        }
+                }
+                val resolvedSubjectId = if (isGroupSubmission) null else {
+                    subject?.id?.takeIf { isUuid(it) }
+                        ?: subject?.name?.let { sName ->
+                            latestSnapshot.subjects.firstOrNull { isUuid(it.id) && it.name.equals(sName, true) }?.id
+                        }
+                }
+                val resolvedCheckId = check?.id?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("CUSTOM", ignoreCase = true) }
+
+                val staffNameVal = when {
+                    isGroupSubmission -> normalizedGroupMembers.joinToString(", ") { it.staffName }
+                    resolvedStaff != null -> resolvedStaff.name
+                    division == ComplianceDivision.OPERATIONS && specificSubjectText.isNotBlank() -> specificSubjectText.trim()
+                    division == ComplianceDivision.OPERATIONS -> operationScope.ifBlank { "Operation" }
+                    division == ComplianceDivision.DISCIPLINE && effectiveTargetType == "division" ->
+                        specificSubjectText.trim().ifBlank { "Student Decorum" }
+                    division == ComplianceDivision.CDS -> "CDS Infrastructure"
+                    else -> "Staff / Unit"
+                }
+                val actorDisplayName = state.customDisplayName.ifBlank { activeSession.displayName }.ifBlank { activeSession.email }
+                val safeEffectText = effectText.trim().ifBlank { "Operational or academic compliance impact noted." }
+
+                val payload = JSONObject().apply {
+                    put("report_number", reportNumber)
+                    put("reported_by", activeSession.userId)
+                    put("reporter_id", activeSession.userId)
+                    put("reporter_name", actorDisplayName)
+                    put("reporting_officer", actorDisplayName)
+                    put("reporter_role", activeSession.email)
+                    put("incident_date", incidentDate)
+                    put("date", incidentDate)
+                    put("week_number", existingReport?.weekNumber ?: activeWeek)
+                    put("term", existingReport?.term ?: settings.activeTerm)
+                    put("division", division.dbValue)
+                    put("department", resolvedStaff?.department ?: division.dbValue)
+                    put("category", check?.name?.ifBlank { operationScope.ifBlank { division.label } } ?: operationScope.ifBlank { division.label })
+                    put("target_type", effectiveTargetType)
+                    if (resolvedCheckId != null) put("check_id", resolvedCheckId) else put("check_id", JSONObject.NULL)
+                    put("compliance_check", check?.name ?: "General Compliance")
+                    put("exception", exceptionText.trim())
+                    put("exception_text", exceptionText.trim())
+                    put("effect", safeEffectText)
+                    put("effect_text", safeEffectText)
+                    put("severity", "MEDIUM")
+                    put("staff_id", resolvedStaffId ?: JSONObject.NULL)
+                    put("staff_name", staffNameVal)
+                    put("staff_code", resolvedStaff?.staffCode ?: JSONObject.NULL)
+                    put("staff_category", resolvedStaff?.category ?: division.label)
+                    put("staff_group", resolvedStaff?.staffGroup ?: operationScope.ifBlank { division.label })
+                    put("role", resolvedStaff?.role ?: JSONObject.NULL)
+                    put("assigned_location", assignedLocation.ifBlank { classroom?.name ?: "" })
+                    put("class_id", resolvedClassId ?: JSONObject.NULL)
+                    put("class_name", classroom?.name ?: JSONObject.NULL)
+                    put("subject_id", resolvedSubjectId ?: JSONObject.NULL)
+                    put("subject", subject?.name ?: JSONObject.NULL)
+                    put("evidence_url", finalEvidenceUrl ?: JSONObject.NULL)
+                    put("evidence_type", finalEvidenceType)
+                    put("evidence_name", finalEvidenceName ?: JSONObject.NULL)
+                    put("evidence_urls", JSONArray(finalUrls))
+                    put("evidence_types", JSONArray(finalTypes))
+                    if (existingReport == null) {
+                        put("status", ReportResolutionStatus.OPEN.key)
+                        put("review_status", "UNSEEN")
+                        put("is_seen", false)
+                        put("is_edited", false)
+                    } else {
+                        put("is_edited", true)
+                        put("edited_at", java.time.Instant.now().toString())
+                    }
+                    if (isGroupSubmission) {
+                        GroupReportHelpers.applyGroupFieldsToPayload(this, normalizedGroupMembers)
+                    } else if (existingReport?.isGroupReport == true) {
+                        put("is_group_report", false)
+                        put("group_members", JSONArray())
+                        put("exception_tags", JSONArray())
+                    }
+                }
+
+                val result = if (existingReport != null) {
+                    remoteRepo.updateReport(config, activeSession.accessToken, existingReport.id, payload)
                 } else {
-                    listOf(saved) + _uiState.value.reports
+                    remoteRepo.createReport(config, activeSession, payload)
                 }
-                _uiState.update { current ->
-                    current.copy(
-                        isLoading = false,
-                        compressionLabel = null,
-                        compressionProgress = null,
-                        reports = updatedList,
-                        showReportForm = false,
-                        editingReport = null,
-                        convertingDraft = null,
-                        convertingDraftMedia = emptyList(),
-                        savedFormDraft = if (existingReport == null) null else current.savedFormDraft,
-                        showResumeReportPrompt = if (existingReport == null) false else current.showResumeReportPrompt
+
+                result.onSuccess { saved ->
+                    if (sourceDraft != null) {
+                        draftRepo.deleteDraft(activeSession.userId, sourceDraft.id, deleteMediaFile = cleanDraftMediaOnComplete)
+                    }
+                    if (existingReport == null) {
+                        prefs.saveLastSubmittedReportDate(activeSession.userId, AcademicWeekEngine.todayIso())
+                        draftRepo.clearComposerFormDraft(activeSession.userId)
+                        remoteRepo.insertNotificationBestEffort(
+                            config = config,
+                            token = activeSession.accessToken,
+                            recipientUserId = null,
+                            recipientRole = "super_admin",
+                            type = "NEW_SUBMISSION",
+                            title = "New Compliance Exception",
+                            body = "$actorDisplayName has submitted a new exception (${saved.complianceCheck.ifBlank { saved.reportNumber }}). Please review.",
+                            reportId = saved.id,
+                            reportNumber = saved.reportNumber,
+                            actorName = actorDisplayName
+                        )
+                    } else {
+                        val previousCloudPaths = (existingReport.evidenceUrls + listOfNotNull(existingReport.evidenceUrl))
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                        val removedPaths = previousCloudPaths.filterNot { it in finalUrls }
+                        removedPaths.forEach { oldPath ->
+                            runCatching {
+                                remoteRepo.deleteEvidenceMedia(config, activeSession.accessToken, oldPath)
+                            }
+                        }
+                        knownReportSnapshots = (knownReportSnapshots.orEmpty()) + (saved.id to saved.status)
+                    }
+                    val updatedList = if (existingReport != null) {
+                        _uiState.value.reports.map { if (it.id == saved.id) saved else it }
+                    } else {
+                        listOf(saved) + _uiState.value.reports
+                    }
+                    _uiState.update { current ->
+                        current.copy(
+                            isLoading = false,
+                            compressionLabel = null,
+                            compressionProgress = null,
+                            reports = updatedList,
+                            showReportForm = false,
+                            editingReport = null,
+                            convertingDraft = null,
+                            convertingDraftMedia = emptyList(),
+                            savedFormDraft = if (existingReport == null) null else current.savedFormDraft,
+                            showResumeReportPrompt = if (existingReport == null) false else current.showResumeReportPrompt
+                        )
+                    }
+                    persistReportsWriteThrough(activeSession, updatedList, config)
+                    notifyMessage(if (existingReport != null) "Exception report updated." else "Compliance exception submitted.")
+                    onComplete()
+                }.onFailure { err ->
+                    val savedInDrafts = preserveFailedSubmissionInDrafts(activeSession.userId)
+                    _uiState.update { it.copy(isLoading = false, compressionLabel = null, compressionProgress = null) }
+                    val baseMsg = err.message ?: "Failed to save report."
+                    notifyMessage(
+                        if (savedInDrafts) "$baseMsg Saved to Offline Drafts." else baseMsg,
+                        isError = true
                     )
                 }
-                persistReportsWriteThrough(activeSession, updatedList, config)
-                notifyMessage(if (existingReport != null) "Exception report updated." else "Compliance exception submitted.")
-                onComplete()
-            }.onFailure { err ->
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                val savedInDrafts = preserveFailedSubmissionInDrafts(session.userId)
                 _uiState.update { it.copy(isLoading = false, compressionLabel = null, compressionProgress = null) }
-                notifyMessage(err.message ?: "Failed to save report.", isError = true)
+                val baseMsg = t.message ?: "Failed to submit report."
+                notifyMessage(
+                    if (savedInDrafts) "$baseMsg Saved to Offline Drafts." else baseMsg,
+                    isError = true
+                )
             }
         }
     }
@@ -2353,7 +2526,8 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
                 session = session,
                 reportId = report.id,
                 seen = targetSeen,
-                clearPendingToInReview = clearPending
+                clearPendingToInReview = clearPending,
+                preserveStatus = report.status
             )
                 .onSuccess { updated ->
                     knownReportSnapshots = (knownReportSnapshots.orEmpty()) + (updated.id to updated.status)
@@ -2486,6 +2660,12 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
         val state = preferencesState.value
         val token = state.session?.accessToken.orEmpty()
         return remoteRepo.getSignedEvidenceUrl(state.supabaseConfig, token, storedPath)
+    }
+
+    suspend fun resolveCachedEvidenceFile(storedPath: String): Result<File> {
+        val state = preferencesState.value
+        val token = state.session?.accessToken.orEmpty()
+        return remoteRepo.resolveOrCacheEvidenceFile(state.supabaseConfig, token, storedPath)
     }
 
     fun getMediaRequestHeaders(resolvedUrl: String): Map<String, String> {
@@ -2702,6 +2882,103 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
                 .onFailure { err ->
                     _uiState.update { it.copy(isLoading = false) }
                     notifyMessage(err.message ?: "Failed saving staff record.", isError = true)
+                }
+        }
+    }
+
+    fun refreshClassesAndSubjectsFromSupabase(silent: Boolean = false) {
+        val state = preferencesState.value
+        val session = state.session ?: return
+        val config = state.supabaseConfig
+        if (!config.isConfigured) {
+            if (!silent) notifyMessage("Supabase connection is not configured.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            val classesDeferred = viewModelScope.async { remoteRepo.fetchClassesLive(config, session.accessToken) }
+            val subjectsDeferred = viewModelScope.async { remoteRepo.fetchSubjectsLive(config, session.accessToken) }
+            val classesRes = classesDeferred.await()
+            val subjectsRes = subjectsDeferred.await()
+
+            val nextClasses = classesRes.getOrNull()?.takeIf { it.isNotEmpty() } ?: _uiState.value.classes
+            val nextSubjects = subjectsRes.getOrNull()?.takeIf { it.isNotEmpty() } ?: _uiState.value.subjects
+            val classesOk = classesRes.isSuccess
+            val subjectsOk = subjectsRes.isSuccess
+
+            if (classesOk) offlineCacheRepo.saveClassesOnly(session.userId, nextClasses)
+            if (subjectsOk) offlineCacheRepo.saveSubjectsOnly(session.userId, nextSubjects)
+
+            _uiState.update { cur ->
+                cur.copy(
+                    isRefreshing = false,
+                    classes = nextClasses,
+                    subjects = nextSubjects,
+                    classesSyncedFromSupabase = classesOk || cur.classesSyncedFromSupabase,
+                    subjectsSyncedFromSupabase = subjectsOk || cur.subjectsSyncedFromSupabase
+                )
+            }
+            if (!silent) {
+                if (classesOk && subjectsOk) {
+                    notifyMessage("Synced ${nextClasses.size} classes & ${nextSubjects.size} subjects from Supabase.")
+                } else {
+                    val errMsg = classesRes.exceptionOrNull()?.message
+                        ?: subjectsRes.exceptionOrNull()?.message
+                        ?: "Unable to sync Supabase classes & subjects."
+                    notifyMessage(errMsg, isError = true)
+                }
+            }
+        }
+    }
+
+    fun saveClassroom(classroom: Classroom, isNew: Boolean, onSuccess: () -> Unit) {
+        val state = preferencesState.value
+        val session = state.session ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            remoteRepo.upsertClassroom(state.supabaseConfig, session.accessToken, classroom, isNew)
+                .onSuccess { saved ->
+                    val base = _uiState.value.classes
+                    val updated = if (base.any { it.id.equals(saved.id, true) || (!isNew && it.id == classroom.id) }) {
+                        base.map { if (it.id.equals(saved.id, true) || (!isNew && it.id == classroom.id)) saved else it }
+                    } else {
+                        base + saved
+                    }.sortedBy { it.name.lowercase() }
+
+                    _uiState.update { it.copy(isLoading = false, classes = updated, classesSyncedFromSupabase = true) }
+                    offlineCacheRepo.saveClassesOnly(session.userId, updated)
+                    notifyMessage(if (isNew) "Class '${saved.name}' added to Supabase." else "Class '${saved.name}' updated.")
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false) }
+                    notifyMessage(err.message ?: "Failed to save class.", isError = true)
+                }
+        }
+    }
+
+    fun saveSubjectItem(subject: SubjectItem, isNew: Boolean, onSuccess: () -> Unit) {
+        val state = preferencesState.value
+        val session = state.session ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            remoteRepo.upsertSubject(state.supabaseConfig, session.accessToken, subject, isNew)
+                .onSuccess { saved ->
+                    val base = _uiState.value.subjects
+                    val updated = if (base.any { it.id.equals(saved.id, true) || (!isNew && it.id == subject.id) }) {
+                        base.map { if (it.id.equals(saved.id, true) || (!isNew && it.id == subject.id)) saved else it }
+                    } else {
+                        base + saved
+                    }.sortedBy { it.name.lowercase() }
+
+                    _uiState.update { it.copy(isLoading = false, subjects = updated, subjectsSyncedFromSupabase = true) }
+                    offlineCacheRepo.saveSubjectsOnly(session.userId, updated)
+                    notifyMessage(if (isNew) "Subject '${saved.name}' added to Supabase." else "Subject '${saved.name}' updated.")
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false) }
+                    notifyMessage(err.message ?: "Failed to save subject.", isError = true)
                 }
         }
     }
@@ -2979,8 +3256,16 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
                 put("SLIDE_05_HEADING", slideConfig.slide5Heading)
             }
 
+            val eligibleExceptions = filteredExceptions.filter { ReportExportData.isExportEligible(it) }
+            if (eligibleExceptions.isEmpty()) {
+                val msg = "No reportable records remain in this period after excluding unseen, flagged, action-required, rejected, and closed logs."
+                _uiState.update { it.copy(isExportingPptx = false, pptxExportError = msg) }
+                notifyMessage(msg, isError = true)
+                return@launch
+            }
+
             val exceptionsJson = JSONArray().apply {
-                filteredExceptions.forEach { r ->
+                eligibleExceptions.forEach { r ->
                     put(
                         JSONObject().apply {
                             put("id", r.id)

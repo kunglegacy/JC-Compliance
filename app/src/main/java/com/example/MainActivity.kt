@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Assignment
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Person
@@ -71,6 +73,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -451,7 +454,7 @@ private fun JCBestComplianceRoot(
             navBarBottomDp
         }
         val bottomFooterClearance = if (!useRail && showDock) {
-            effectiveDockDp + 16.dp
+            effectiveDockDp + 24.dp
         } else {
             navBarBottomDp + 24.dp
         }
@@ -544,15 +547,24 @@ private fun JCBestComplianceRoot(
                             userRole = session.role,
                             reports = uiState.reports,
                             staffList = uiState.staffList,
+                            classes = uiState.classes,
+                            subjects = uiState.subjects,
+                            classesSyncedFromSupabase = uiState.classesSyncedFromSupabase,
+                            subjectsSyncedFromSupabase = uiState.subjectsSyncedFromSupabase,
+                            supabaseUrl = prefsState.supabaseConfig.url,
                             directorateUsers = uiState.directorateUsers,
                             settings = uiState.systemSettings,
                             isLoading = uiState.isLoading,
+                            isRefreshing = uiState.isRefreshing,
                             onNavigateSubScreen = viewModel::setAdminSubScreen,
                             onBackToAccount = { viewModel.setAccountSubScreen(null) },
                             onSaveStaff = viewModel::saveStaffMember,
                             onToggleStaffArchive = viewModel::toggleStaffArchive,
                             onReassignStaffConflict = viewModel::reassignConflictingStaffCodeAndSave,
                             onArchiveStaffConflict = viewModel::archiveConflictingStaffAndSave,
+                            onRefreshClassesAndSubjects = { viewModel.refreshClassesAndSubjectsFromSupabase(silent = false) },
+                            onSaveClass = viewModel::saveClassroom,
+                            onSaveSubject = viewModel::saveSubjectItem,
                             onSelectReport = viewModel::openReportDetail,
                             onUpdateUserRole = viewModel::updateUserRole,
                             onToggleUserStatus = viewModel::toggleUserStatus,
@@ -730,8 +742,70 @@ private fun JCBestComplianceRoot(
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .statusBarsPadding()
+                            .displayCutoutPadding()
                     ) {
                         NativeLoadingBar(visible = uiState.isLoading || uiState.isRefreshing)
+
+                        val bgSubmissionLabel = uiState.compressionLabel?.takeIf { it.isNotBlank() }
+                        if (!uiState.showReportForm && bgSubmissionLabel != null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    .complianceGlassCard(16.dp)
+                                    .border(1.dp, p.tangerine.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("background_submission_banner"),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CloudUpload,
+                                            contentDescription = null,
+                                            tint = p.tangerine,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = bgSubmissionLabel,
+                                            color = p.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    uiState.compressionProgress?.let { prog ->
+                                        Text(
+                                            text = "${(prog.coerceIn(0f, 1f) * 100).toInt()}%",
+                                            color = p.tangerine,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                val progressVal = uiState.compressionProgress
+                                if (progressVal != null) {
+                                    LinearProgressIndicator(
+                                        progress = { progressVal.coerceIn(0f, 1f) },
+                                        color = p.tangerine,
+                                        trackColor = p.trackFill,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(CircleShape)
+                                    )
+                                }
+                            }
+                        }
 
                         if (!uiState.isOnline) {
                             Row(
@@ -816,6 +890,7 @@ private fun JCBestComplianceRoot(
                             onEdit = viewModel::openEditReportForm,
                             onDelete = viewModel::deleteReport,
                             onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl,
+                            onResolveCachedFile = viewModel::resolveCachedEvidenceFile,
                             onResolveMediaHeaders = viewModel::getMediaRequestHeaders,
                             onDownloadEvidence = { storedPath, fileName ->
                                 viewModel.downloadAndOpenEvidence(context, storedPath, fileName)
@@ -1129,6 +1204,7 @@ private fun ComplianceSplashLoader() {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .navigationBarsPadding(),
             contentAlignment = Alignment.Center
         ) {

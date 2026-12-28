@@ -698,11 +698,16 @@ fun SupabaseConnectionDialog(
                     value = apiBase,
                     onValueChange = { apiBase = it },
                     label = { Text("Web Storage API Base URL (API_BASE_URL)") },
-                    placeholder = { Text("https://your-web-app.example.com") },
+                    placeholder = { Text("https://your-web-app.vercel.app") },
                     singleLine = true,
                     colors = glassFieldColors(),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("api_base_url_input")
+                )
+                Text(
+                    "Scheme (https://) and trailing routes are normalized automatically. Required for uploading photos, videos, and audio to Backblaze B2.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         },

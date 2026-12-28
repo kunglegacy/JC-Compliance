@@ -24,11 +24,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,11 +41,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -51,6 +57,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -112,6 +119,7 @@ import com.example.data.model.StaffMember
 import com.example.data.model.SubjectItem
 import com.example.domain.BackgroundExecutionHelper
 import com.example.domain.GroupReportHelpers
+import com.example.domain.MediaCompressor
 import com.example.ui.components.GlowingPrimaryButton
 import com.example.ui.components.MicroLabel
 import com.example.ui.components.PreSubmitAuditSheet
@@ -207,6 +215,7 @@ fun ReportFormSheet(
         else -> null
     }
     var userTouched by remember { mutableStateOf(false) }
+    var hasSubmitted by remember { mutableStateOf(false) }
 
     var division by remember {
         mutableStateOf(
@@ -396,7 +405,8 @@ fun ReportFormSheet(
                             pathOrUri = dm.pathOrUri,
                             mediaType = dm.mediaType.ifBlank { "image" },
                             displayName = name,
-                            isExistingCloud = false
+                            isExistingCloud = false,
+                            alreadyCompressed = dm.alreadyCompressed
                         )
                     )
                 }
@@ -410,6 +420,69 @@ fun ReportFormSheet(
     }
     val currentVideoCount = remember(attachedEvidence) {
         attachedEvidence.count { it.mediaType.equals("video", ignoreCase = true) }
+    }
+
+    fun launchAttachmentOptimization(
+        itemId: String,
+        sourcePathOrUri: String,
+        mediaType: String
+    ) {
+        if (!mediaType.equals("image", ignoreCase = true) && !mediaType.equals("video", ignoreCase = true)) {
+            return
+        }
+        coroutineScope.launch {
+            val res = MediaCompressor.optimizeAttachmentMedia(
+                context = context,
+                pathOrUri = sourcePathOrUri,
+                mediaType = mediaType
+            )
+            val result = res.getOrNull()
+            if (result != null) {
+                val finalPath = if (!result.skipped && result.file.exists() && result.file.absolutePath != sourcePathOrUri) {
+                    val staged = onStageMediaFile(result.file)
+                    val stagedFile = staged?.let(::File)?.takeIf { it.exists() }
+                    if (stagedFile != null) {
+                        runCatching { result.file.delete() }
+                        stagedFile.absolutePath
+                    } else {
+                        result.file.absolutePath
+                    }
+                } else {
+                    sourcePathOrUri
+                }
+                val persistedThumbPath = result.thumbnailFile?.takeIf { it.exists() }?.let { tf ->
+                    val stagedThumb = onStageMediaFile(tf)
+                    val stagedThumbFile = stagedThumb?.let(::File)?.takeIf { it.exists() }
+                    if (stagedThumbFile != null) {
+                        runCatching { tf.delete() }
+                        stagedThumbFile.absolutePath
+                    } else {
+                        tf.absolutePath
+                    }
+                }
+                attachedEvidence = attachedEvidence.map { current ->
+                    if (current.id == itemId) {
+                        current.copy(
+                            pathOrUri = finalPath,
+                            displayName = if (finalPath.startsWith("/")) File(finalPath).name.ifBlank { current.displayName } else current.displayName,
+                            alreadyCompressed = true,
+                            originalBytes = result.originalBytes,
+                            compressedBytes = result.compressedBytes,
+                            reductionPercent = result.reductionPercent,
+                            isOptimizing = false,
+                            thumbnailPath = persistedThumbPath ?: current.thumbnailPath
+                        )
+                    } else {
+                        current
+                    }
+                }
+                userTouched = true
+            } else {
+                attachedEvidence = attachedEvidence.map { current ->
+                    if (current.id == itemId) current.copy(isOptimizing = false) else current
+                }
+            }
+        }
     }
 
     fun tryAppendAttachment(item: ReportEvidenceAttachment): Boolean {
@@ -442,7 +515,8 @@ fun ReportFormSheet(
                     id = it.id,
                     pathOrUri = it.pathOrUri,
                     mediaType = it.mediaType,
-                    capturedAtLabel = it.displayName
+                    capturedAtLabel = it.displayName,
+                    alreadyCompressed = it.alreadyCompressed
                 )
             }
         val groupActive = division == ComplianceDivision.ACADEMIC && isGroupReport
@@ -488,6 +562,7 @@ fun ReportFormSheet(
     LaunchedEffect(
         isDraftFormMode,
         userTouched,
+        hasSubmitted,
         division, targetType, classTierFilter, staffSearch,
         selectedStaff, selectedClass, selectedSubject,
         isGroupReport, groupMembers, departmentFilter,
@@ -495,7 +570,7 @@ fun ReportFormSheet(
         selectedCheck, incidentDate, exceptionText, effectText,
         attachedEvidence
     ) {
-        if (editingReport == null && !isDraftFormMode && userTouched) {
+        if (editingReport == null && !isDraftFormMode && userTouched && !hasSubmitted) {
             onDraftChanged(buildSnapshotDraft())
         }
     }
@@ -511,15 +586,20 @@ fun ReportFormSheet(
             coroutineScope.launch {
                 val staged = onStageMediaFile(f)
                 val finalPath = staged?.let(::File)?.takeIf { it.exists() }?.absolutePath ?: f.absolutePath
-                tryAppendAttachment(
+                val attId = "photo_${System.currentTimeMillis()}"
+                val appended = tryAppendAttachment(
                     ReportEvidenceAttachment(
-                        id = "photo_${System.currentTimeMillis()}",
+                        id = attId,
                         pathOrUri = finalPath,
                         mediaType = "image",
                         displayName = f.name,
-                        isExistingCloud = false
+                        isExistingCloud = false,
+                        isOptimizing = true
                     )
                 )
+                if (appended) {
+                    launchAttachmentOptimization(attId, finalPath, "image")
+                }
             }
         }
     }
@@ -531,15 +611,20 @@ fun ReportFormSheet(
             coroutineScope.launch {
                 val staged = onStageMediaFile(f)
                 val finalPath = staged?.let(::File)?.takeIf { it.exists() }?.absolutePath ?: f.absolutePath
-                tryAppendAttachment(
+                val attId = "video_${System.currentTimeMillis()}"
+                val appended = tryAppendAttachment(
                     ReportEvidenceAttachment(
-                        id = "video_${System.currentTimeMillis()}",
+                        id = attId,
                         pathOrUri = finalPath,
                         mediaType = "video",
                         displayName = f.name,
-                        isExistingCloud = false
+                        isExistingCloud = false,
+                        isOptimizing = true
                     )
                 )
+                if (appended) {
+                    launchAttachmentOptimization(attId, finalPath, "video")
+                }
             }
         }
     }
@@ -575,7 +660,8 @@ fun ReportFormSheet(
                                 pathOrUri = pathOrUri,
                                 mediaType = detectedType,
                                 displayName = name,
-                                isExistingCloud = false
+                                isExistingCloud = false,
+                                isOptimizing = true
                             )
                         )
                         if (detectedType == "image") imgTotal++ else vidTotal++
@@ -584,6 +670,9 @@ fun ReportFormSheet(
                 if (added.isNotEmpty()) {
                     attachedEvidence = attachedEvidence + added
                     userTouched = true
+                    added.forEach { addedItem ->
+                        launchAttachmentOptimization(addedItem.id, addedItem.pathOrUri, addedItem.mediaType)
+                    }
                 }
                 if (hitLimitMsg != null) {
                     mediaLimitBanner = hitLimitMsg
@@ -785,7 +874,7 @@ fun ReportFormSheet(
         }
     }
 
-    val hasGroupingModalOverlay = showGroupClassDialog || showGroupSubjectDialog
+    val hasGroupingModalOverlay = showGroupClassDialog || showGroupSubjectDialog || showCheckMenu
     val formOverlayBlurRadius by animateDpAsState(
         targetValue = if (hasGroupingModalOverlay) 16.dp else 0.dp,
         animationSpec = tween(durationMillis = 220),
@@ -1282,27 +1371,36 @@ fun ReportFormSheet(
                 }
             }
 
-            // Compliance Check Picker
+            // Compliance Categories Picker (searchable, ID-free)
+            MicroLabel("Compliance Categories")
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(modifier = Modifier.weight(1f)) {
-                    OutlinedButton(onClick = { showCheckMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(selectedCheck?.name ?: "Select Compliance Check", maxLines = 1)
-                    }
-                    DropdownMenu(expanded = showCheckMenu, onDismissRequest = { showCheckMenu = false }) {
-                        checks.forEach { chk ->
-                            DropdownMenuItem(
-                                text = { Text("${chk.id} • ${chk.name}") },
-                                onClick = {
-                                    selectedCheck = chk
-                                    showCheckMenu = false
-                                    userTouched = true
-                                }
-                            )
-                        }
+                OutlinedButton(
+                    onClick = { showCheckMenu = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("form_select_compliance_category_button")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = selectedCheck?.name ?: "Select Compliance Categories",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Open Compliance Categories",
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
                 IconButton(onClick = { showCustomCheckDialog = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "Add Custom Check")
+                    Icon(Icons.Default.Add, contentDescription = "Add Custom Compliance Category")
                 }
             }
 
@@ -1527,12 +1625,44 @@ fun ReportFormSheet(
                                 contentAlignment = Alignment.Center
                             ) {
                                 when {
-                                    isVideo && previewModel != null -> VideoFrameThumbnail(
-                                        source = previewModel,
-                                        contentDescription = "Evidence Video Thumbnail",
-                                        modifier = Modifier.fillMaxSize(),
-                                        badgeSize = 22.dp
-                                    )
+                                    isVideo && previewModel != null -> {
+                                        val posterFile = item.thumbnailPath
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?.let(::File)
+                                            ?.takeIf { it.exists() && it.length() > 0L }
+                                        if (posterFile != null) {
+                                            Box(modifier = Modifier.fillMaxSize()) {
+                                                AsyncImage(
+                                                    model = posterFile,
+                                                    contentDescription = "Evidence Video Thumbnail",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.Center)
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.62f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Videocam,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            VideoFrameThumbnail(
+                                                source = previewModel,
+                                                contentDescription = "Evidence Video Thumbnail",
+                                                modifier = Modifier.fillMaxSize(),
+                                                badgeSize = 22.dp
+                                            )
+                                        }
+                                    }
                                     isImage && previewModel != null -> {
                                         val ctx = LocalContext.current
                                         val imgReq = remember(previewModel, thumbCacheKey, item.isExistingCloud) {
@@ -1571,6 +1701,37 @@ fun ReportFormSheet(
                                     )
                                 }
 
+                                if (item.isOptimizing) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.58f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            strokeWidth = 2.2.dp,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                } else if (item.reductionPercent > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(4.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(ext.emerald.copy(alpha = 0.90f))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "-${item.reductionPercent}%",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
@@ -1595,7 +1756,11 @@ fun ReportFormSheet(
                                 }
                             }
                             Text(
-                                text = if (item.isExistingCloud) "Saved • ${item.mediaType.uppercase()}" else item.displayName,
+                                text = when {
+                                    item.isOptimizing -> "Optimizing..."
+                                    item.isExistingCloud -> "Saved • ${item.mediaType.uppercase()}"
+                                    else -> item.displayName
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -1658,6 +1823,9 @@ fun ReportFormSheet(
             fun performSubmit() {
                 localValidationError = null
                 onClearFeedback()
+                hasSubmitted = true
+                showNoEvidenceWarning = false
+                showOfflineAutoSubmitConsent = false
                 val groupActive = division == ComplianceDivision.ACADEMIC && isGroupReport
                 val finalizedMembers = if (groupActive) {
                     groupMembers.map { m ->
@@ -1689,6 +1857,8 @@ fun ReportFormSheet(
             }
 
             fun validateSubmissionInputs(): String? = when {
+                attachedEvidence.any { it.isOptimizing } ->
+                    "Please wait for attached media optimization to finish before submitting."
                 division == ComplianceDivision.ACADEMIC && isGroupReport && groupMembers.size < 2 ->
                     "Select at least 2 staff members for a Group Report (Combined), or switch to Single Staff."
                 division == ComplianceDivision.ACADEMIC && !isGroupReport && selectedStaff == null ->
@@ -1696,7 +1866,7 @@ fun ReportFormSheet(
                 division == ComplianceDivision.DISCIPLINE && targetType == "staff" && selectedStaff == null ->
                     "Please select a monitoring staff member or switch to Student Decorum."
                 selectedCheck == null ->
-                    "Please select a compliance check."
+                    "Please select a compliance category."
                 exceptionText.isBlank() ->
                     "Please enter the observed compliance exception."
                 else -> null
@@ -1731,6 +1901,9 @@ fun ReportFormSheet(
                             localValidationError = "Enter an observation, check, staff member, or attachment before saving to Offline Drafts."
                         } else {
                             localValidationError = null
+                            hasSubmitted = true
+                            showNoEvidenceWarning = false
+                            showOfflineAutoSubmitConsent = false
                             onSaveToOfflineDraft(snapshot, attachedEvidence)
                         }
                     },
@@ -1802,7 +1975,7 @@ fun ReportFormSheet(
                     Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                         PreSubmitAuditSheet(
                             checks = listOf(
-                                "${division.label} • ${selectedCheck?.name ?: "Standard Check"}" to (selectedCheck != null),
+                                "${division.label} • ${selectedCheck?.name ?: "Standard Category"}" to (selectedCheck != null),
                                 "Observation Narrative Entered" to exceptionText.isNotBlank(),
                                 "Date Anchored ($incidentDate)" to incidentDate.isNotBlank(),
                                 evidenceAuditLabel to hasEvidence
@@ -1951,7 +2124,7 @@ fun ReportFormSheet(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "${division.label} • ${selectedCheck?.name ?: "Standard Check"}",
+                                    text = "${division.label} • ${selectedCheck?.name ?: "Standard Category"}",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = p.textPrimary
@@ -1964,6 +2137,8 @@ fun ReportFormSheet(
                             }
                             GlowingPrimaryButton(
                                 onClick = {
+                                    hasSubmitted = true
+                                    showNoEvidenceWarning = false
                                     showOfflineAutoSubmitConsent = false
                                     val groupActive = division == ComplianceDivision.ACADEMIC && isGroupReport
                                     val finalizedMembers = if (groupActive) {
@@ -2009,6 +2184,8 @@ fun ReportFormSheet(
                             }
                             OutlinedButton(
                                 onClick = {
+                                    hasSubmitted = true
+                                    showNoEvidenceWarning = false
                                     showOfflineAutoSubmitConsent = false
                                     onSaveToOfflineDraft(buildSnapshotDraft(), attachedEvidence)
                                 },
@@ -2033,6 +2210,164 @@ fun ReportFormSheet(
         }
     }
 
+    if (showCheckMenu) {
+        var categoryQuery by remember { mutableStateOf("") }
+        val filteredChecks = remember(checks, categoryQuery) {
+            val q = categoryQuery.trim()
+            if (q.isBlank()) checks
+            else checks.filter { chk ->
+                chk.name.contains(q, ignoreCase = true) ||
+                    chk.category.contains(q, ignoreCase = true)
+            }
+        }
+        Dialog(
+            onDismissRequest = { showCheckMenu = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 24.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = if (ext.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
+                border = BorderStroke(1.dp, ext.glassRimStart.copy(alpha = 0.35f)),
+                tonalElevation = 8.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            MicroLabel("Report Classification")
+                            Text(
+                                text = "Compliance Categories",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(onClick = { showCheckMenu = false }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close Compliance Categories",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = categoryQuery,
+                        onValueChange = { categoryQuery = it },
+                        placeholder = { Text("Search compliance categories...") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingIcon = {
+                            if (categoryQuery.isNotBlank()) {
+                                IconButton(onClick = { categoryQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        colors = glassFieldColors(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("compliance_category_search_input")
+                    )
+
+                    if (filteredChecks.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No matching compliance categories found.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(
+                                items = filteredChecks,
+                                key = { "${it.id}_${it.name}" }
+                            ) { chk ->
+                                val isSelected = selectedCheck?.id == chk.id && selectedCheck?.name == chk.name
+                                Surface(
+                                    onClick = {
+                                        selectedCheck = chk
+                                        showCheckMenu = false
+                                        userTouched = true
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    else ext.glassBottom,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                        else ext.glassRimEnd
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = chk.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (showCustomCheckDialog) {
         var newCheckName by remember { mutableStateOf("") }
         AlertDialog(
@@ -2040,12 +2375,12 @@ fun ReportFormSheet(
             containerColor = if (ext.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("Add Custom Compliance Check") },
+            title = { Text("Add Custom Compliance Category") },
             text = {
                 OutlinedTextField(
                     value = newCheckName,
                     onValueChange = { newCheckName = it },
-                    label = { Text("Standard Name") },
+                    label = { Text("Category Name") },
                     singleLine = true,
                     colors = glassFieldColors(),
                     shape = RoundedCornerShape(14.dp)

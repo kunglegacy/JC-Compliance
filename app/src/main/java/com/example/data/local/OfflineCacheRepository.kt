@@ -158,6 +158,18 @@ class OfflineCacheRepository(context: Context) {
         dao.upsert(existing.copy(checksJson = vault.encryptDraftText(encodeChecks(checks))))
     }
 
+    suspend fun saveClassesOnly(userId: String, classes: List<Classroom>) = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext
+        val existing = dao.getForUser(userId) ?: WorkspaceCacheEntity(userId = userId)
+        dao.upsert(existing.copy(classesJson = vault.encryptDraftText(encodeClasses(classes))))
+    }
+
+    suspend fun saveSubjectsOnly(userId: String, subjects: List<SubjectItem>) = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext
+        val existing = dao.getForUser(userId) ?: WorkspaceCacheEntity(userId = userId)
+        dao.upsert(existing.copy(subjectsJson = vault.encryptDraftText(encodeSubjects(subjects))))
+    }
+
     suspend fun clearForUser(userId: String) = withContext(Dispatchers.IO) {
         if (userId.isBlank()) return@withContext
         dao.deleteForUser(userId)
@@ -263,6 +275,8 @@ class OfflineCacheRepository(context: Context) {
                 put("isGroupReport", r.isGroupReport)
                 put("groupMembers", encodeGroupMembers(r.groupMembers))
                 put("exceptionTags", encodeStringArray(r.exceptionTags))
+                put("isFlagged", r.isFlagged)
+                put("rawStatusKey", r.rawStatusKey)
             })
         }
         return arr.toString()
@@ -315,6 +329,8 @@ class OfflineCacheRepository(context: Context) {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val decodedMembers = decodeGroupMembers(o.optJSONArray("groupMembers"))
+                    val decodedStatusRaw = o.optString("status")
+                    val decodedStatus = ReportResolutionStatus.fromKey(decodedStatusRaw)
                     add(
                         ComplianceReport(
                             id = o.optString("id"),
@@ -350,7 +366,7 @@ class OfflineCacheRepository(context: Context) {
                             evidenceUrls = decodeStringArray(o.optJSONArray("evidenceUrls")),
                             evidenceTypes = decodeStringArray(o.optJSONArray("evidenceTypes")),
                             evidenceNotes = decodeStringArray(o.optJSONArray("evidenceNotes")),
-                            status = ReportResolutionStatus.fromKey(o.optString("status")),
+                            status = decodedStatus,
                             reviewStatus = o.optString("reviewStatus", "UNSEEN"),
                             isSeen = o.optBoolean("isSeen", false),
                             seenAt = o.optNullString("seenAt"),
@@ -366,7 +382,9 @@ class OfflineCacheRepository(context: Context) {
                             session = o.optNullString("session"),
                             isGroupReport = o.optBoolean("isGroupReport", false) || decodedMembers.isNotEmpty(),
                             groupMembers = decodedMembers,
-                            exceptionTags = decodeStringArray(o.optJSONArray("exceptionTags"))
+                            exceptionTags = decodeStringArray(o.optJSONArray("exceptionTags")),
+                            isFlagged = o.optBoolean("isFlagged", false),
+                            rawStatusKey = o.optString("rawStatusKey", decodedStatusRaw.ifBlank { decodedStatus.key })
                         )
                     )
                 }

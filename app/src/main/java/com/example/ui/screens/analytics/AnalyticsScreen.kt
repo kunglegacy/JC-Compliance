@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -339,7 +340,8 @@ fun AnalyticsScreen(
                     .fillMaxSize()
                     .widthIn(max = 860.dp)
                     .then(if (overlayBlurRadius > 0.dp) Modifier.blur(overlayBlurRadius) else Modifier)
-                    .statusBarsPadding(),
+                    .statusBarsPadding()
+                    .displayCutoutPadding(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = LocalBottomFooterClearance.current),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {

@@ -199,14 +199,20 @@ fun DownloadReportsCard(
 
     val staffMap = remember(staffList) { AnalysisEngine.buildStaffLookup(staffList) }
 
-    val filteredReports = remember(reports, selectedTerm, activeDateBounds) {
+    val termAndDateReports = remember(reports, selectedTerm, activeDateBounds) {
         AnalysisEngine.filterReports(
             reports = reports,
             term = selectedTerm,
             startDate = activeDateBounds.start,
             endDate = activeDateBounds.end
-        ).filter { ReportExportData.isExportEligible(it) }
+        )
     }
+
+    val filteredReports = remember(termAndDateReports) {
+        termAndDateReports.filter { ReportExportData.isExportEligible(it) }
+    }
+
+    val excludedCount = (termAndDateReports.size - filteredReports.size).coerceAtLeast(0)
 
     val visibleScopeItems = remember(filteredReports, staffMap) {
         val counts = mutableMapOf<String, Int>()
@@ -639,7 +645,35 @@ fun DownloadReportsCard(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    val ctaEnabled = !isGenerating && customRangeReady
+                    if (excludedCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(p.tangerine.copy(alpha = 0.12f))
+                                .border(1.dp, p.tangerine.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("export_excluded_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = p.tangerine,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Excluded $excludedCount unseen, flagged, action-required, rejected, or closed log${if (excludedCount == 1) "" else "s"} from official export.",
+                                color = p.textPrimary,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    val ctaEnabled = !isGenerating && customRangeReady && activeScopeItem.count > 0
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

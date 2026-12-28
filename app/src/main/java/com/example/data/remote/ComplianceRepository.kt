@@ -26,7 +26,11 @@ import com.example.data.model.SystemSettings
 import com.example.data.model.TermAnalysisSnapshot
 import com.example.data.model.UserRole
 import com.example.data.model.UserSession
+import com.example.domain.MediaCacheManager
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,6 +38,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -45,6 +50,13 @@ class ComplianceRepository(
     private data class CachedSignedUrl(val url: String, val expiresAtMs: Long)
     private val signedUrlCache = ConcurrentHashMap<String, CachedSignedUrl>()
     private val signedUrlTtlMs = 45L * 60L * 1000L // Cache 60m B2/Supabase signed URLs cleanly for 45m
+    private val refreshMutex = Mutex()
+    private val latestSessionsByUser = ConcurrentHashMap<String, UserSession>()
+    private val uuidRegex = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+    private fun isUuid(value: String?): Boolean =
+        !value.isNullOrBlank() && uuidRegex.matches(value.trim())
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun dec(value: String): String = runCatching {
@@ -52,12 +64,27 @@ class ComplianceRepository(
     }.getOrDefault(value)
 
     fun buildB2AuthHeaders(config: SupabaseConfig, token: String?): Map<String, String> {
-        val bearer = token?.takeIf { it.isNotBlank() } ?: config.anonKey
+        val bearer = token?.trim()?.takeIf { it.isNotBlank() } ?: config.anonKey
         return mapOf(
             "Authorization" to "Bearer $bearer",
-            "x-supabase-url" to config.url.trimEnd('/'),
+            "x-supabase-url" to config.normalizedUrl,
             "x-supabase-anon-key" to config.anonKey
         )
+    }
+
+    fun isJwtExpiringSoon(token: String, leewaySeconds: Long = 90L): Boolean {
+        val parts = token.trim().split('.')
+        if (parts.size < 2) return false
+        return try {
+            val payloadBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val json = JSONObject(String(payloadBytes, Charsets.UTF_8))
+            val expSec = json.optLong("exp", 0L)
+            if (expSec <= 0L) return false
+            val nowSec = System.currentTimeMillis() / 1000L
+            (expSec - nowSec) <= leewaySeconds
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun isB2FileProxyUrl(config: SupabaseConfig, url: String): Boolean {
@@ -178,16 +205,31 @@ class ComplianceRepository(
         return res.isSuccess
     }
 
-    suspend fun refreshSession(config: SupabaseConfig, current: UserSession): Result<UserSession> {
-        if (current.refreshToken.isBlank()) return Result.failure(Exception("No refresh token"))
-        val payload = JSONObject().apply { put("refresh_token", current.refreshToken) }.toString()
+    suspend fun refreshSession(
+        config: SupabaseConfig,
+        current: UserSession,
+        force: Boolean = false
+    ): Result<UserSession> = refreshMutex.withLock {
+        val cachedLatest = latestSessionsByUser[current.userId]
+        if (!force && cachedLatest != null && !isJwtExpiringSoon(cachedLatest.accessToken)) {
+            return@withLock Result.success(cachedLatest)
+        }
+        if (!force && current.accessToken.isNotBlank() && !isJwtExpiringSoon(current.accessToken)) {
+            latestSessionsByUser[current.userId] = current
+            return@withLock Result.success(current)
+        }
+        val refreshTok = cachedLatest?.refreshToken?.takeIf { it.isNotBlank() } ?: current.refreshToken
+        if (refreshTok.isBlank()) return@withLock Result.failure(Exception("No refresh token"))
+        val payload = JSONObject().apply { put("refresh_token", refreshTok) }.toString()
         val res = api.requestJson(config, "POST", "/auth/v1/token?grant_type=refresh_token", payload)
-        if (!res.isSuccess) return Result.failure(Exception(res.errorMessage ?: "Session expired"))
+        if (!res.isSuccess) return@withLock Result.failure(Exception(res.errorMessage ?: "Session expired"))
         val obj = api.parseJsonObjectSafe(res.body)
         val access = obj.optString("access_token")
-        val refresh = obj.optString("refresh_token", current.refreshToken)
-        if (access.isBlank()) return Result.failure(Exception("Session expired"))
-        return Result.success(current.copy(accessToken = access, refreshToken = refresh))
+        val refresh = obj.optString("refresh_token", refreshTok)
+        if (access.isBlank()) return@withLock Result.failure(Exception("Session expired"))
+        val updated = (cachedLatest ?: current).copy(accessToken = access, refreshToken = refresh)
+        latestSessionsByUser[current.userId] = updated
+        Result.success(updated)
     }
 
     suspend fun sendPasswordResetEmail(config: SupabaseConfig, email: String): Result<Unit> {
@@ -266,7 +308,7 @@ class ComplianceRepository(
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!config.isB2Configured) {
             return@withContext Result.failure(
-                Exception("Web storage backend URL (API_BASE_URL) is not configured. Open Connection Setup to enter it.")
+                Exception("Web storage backend URL (API_BASE_URL) is not configured.")
             )
         }
         val bytes = runCatching { avatarFile.readBytes() }.getOrElse {
@@ -276,13 +318,16 @@ class ComplianceRepository(
             return@withContext Result.failure(Exception("Compressed profile photo is empty."))
         }
 
+        if (session.accessToken.isBlank()) {
+            return@withContext Result.failure(Exception("Your login session expired. Please sign out and sign in again."))
+        }
         val fileName = "avatar_${System.currentTimeMillis()}.jpg"
         val objectKey = "avatars/${session.userId}/$fileName"
         val uploadEndpoint = "${config.normalizedApiBaseUrl}/api/storage/b2/upload"
         val uploadHeaders = buildB2AuthHeaders(config, session.accessToken) + mapOf(
-            "x-object-path" to enc(objectKey),
+            "x-object-path" to objectKey,
             "x-content-type" to "image/jpeg",
-            "x-file-name" to enc(fileName),
+            "x-file-name" to fileName,
             "x-category" to "avatar",
             "x-uploaded-by" to session.userId
         )
@@ -334,10 +379,22 @@ class ComplianceRepository(
         }.toString()
         api.requestJson(config, "PUT", "/auth/v1/user", userPayload, session.accessToken)
 
+        // Cache uploaded avatar immediately on device for zero-egress local playback
+        runCatching {
+            MediaCacheManager.cacheMediaBytes(
+                context = context,
+                rawPathOrUrl = canonicalObjectKey,
+                bytes = bytes,
+                mimeType = "image/jpeg",
+                source = "uploaded"
+            )
+        }
+
         // Clean up previous avatar object in B2 & public.storage_objects so orphans do not accumulate
         val normalizedPrev = normalizeCanonicalAvatarPath(previousAvatarPath)
         if (normalizedPrev.isNotBlank() && normalizedPrev != canonicalObjectKey) {
             signedUrlCache.remove(normalizedPrev)
+            runCatching { MediaCacheManager.evictCachedMedia(context, normalizedPrev) }
             runCatching { deleteEvidenceMedia(config, session.accessToken, normalizedPrev) }
         }
 
@@ -385,6 +442,7 @@ class ComplianceRepository(
         val normalizedPrev = normalizeCanonicalAvatarPath(previousAvatarPath)
         if (normalizedPrev.isNotBlank()) {
             signedUrlCache.remove(normalizedPrev)
+            runCatching { MediaCacheManager.evictCachedMedia(context, normalizedPrev) }
             runCatching { deleteEvidenceMedia(config, session.accessToken, normalizedPrev) }
         }
         Result.success(Unit)
@@ -837,42 +895,243 @@ class ComplianceRepository(
     // ---------------------------------------------------------------------
     // CLASSES, SUBJECTS & CHECKS
     // ---------------------------------------------------------------------
-    suspend fun fetchClasses(config: SupabaseConfig, token: String): List<Classroom> {
+    suspend fun fetchClassesLive(config: SupabaseConfig, token: String): Result<List<Classroom>> {
         val res = api.requestJson(config, "GET", "/rest/v1/classes?select=*&order=name.asc", accessToken = token)
-        if (!res.isSuccess) return ComplianceTaxonomy.defaultClasses
+        if (!res.isSuccess) {
+            return Result.failure(Exception(res.errorMessage ?: "Unable to fetch classes table from Supabase."))
+        }
         val arr = api.parseJsonArraySafe(res.body)
-        if (arr.length() == 0) return ComplianceTaxonomy.defaultClasses
-        return buildList {
+        val list = buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                add(
-                    Classroom(
-                        id = o.optString("id"),
-                        name = o.optString("name"),
-                        section = o.optString("section")
-                    )
-                )
+                val id = o.optCleanString("id")
+                val name = o.optCleanString("name")
+                val section = o.optCleanString("section").ifBlank { "Junior Secondary" }
+                if (name.isNotBlank()) {
+                    add(Classroom(id = id, name = name, section = section))
+                }
             }
         }
+        return Result.success(list)
+    }
+
+    suspend fun fetchClasses(config: SupabaseConfig, token: String): List<Classroom> {
+        val live = fetchClassesLive(config, token).getOrNull()
+        return if (!live.isNullOrEmpty()) live else ComplianceTaxonomy.defaultClasses
+    }
+
+    suspend fun fetchSubjectsLive(config: SupabaseConfig, token: String): Result<List<SubjectItem>> {
+        val res = api.requestJson(config, "GET", "/rest/v1/subjects?select=*&order=name.asc", accessToken = token)
+        if (!res.isSuccess) {
+            return Result.failure(Exception(res.errorMessage ?: "Unable to fetch subjects table from Supabase."))
+        }
+        val arr = api.parseJsonArraySafe(res.body)
+        val list = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optCleanString("id")
+                val name = o.optCleanString("name")
+                val department = o.optCleanString("department").ifBlank { "Academic" }
+                if (name.isNotBlank()) {
+                    add(SubjectItem(id = id, name = name, department = department))
+                }
+            }
+        }
+        return Result.success(list)
     }
 
     suspend fun fetchSubjects(config: SupabaseConfig, token: String): List<SubjectItem> {
-        val res = api.requestJson(config, "GET", "/rest/v1/subjects?select=*&order=name.asc", accessToken = token)
-        if (!res.isSuccess) return ComplianceTaxonomy.defaultSubjects
-        val arr = api.parseJsonArraySafe(res.body)
-        if (arr.length() == 0) return ComplianceTaxonomy.defaultSubjects
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                add(
-                    SubjectItem(
-                        id = o.optString("id"),
-                        name = o.optString("name"),
-                        department = o.optString("department", "Academic")
-                    )
-                )
+        val live = fetchSubjectsLive(config, token).getOrNull()
+        return if (!live.isNullOrEmpty()) live else ComplianceTaxonomy.defaultSubjects
+    }
+
+    suspend fun upsertClassroom(
+        config: SupabaseConfig,
+        token: String,
+        classroom: Classroom,
+        isNew: Boolean
+    ): Result<Classroom> {
+        val cleanName = classroom.name.trim()
+        val cleanSection = classroom.section.trim().ifBlank { "Junior Secondary" }
+        if (cleanName.isBlank()) {
+            return Result.failure(Exception("Class name is required."))
+        }
+        if (cleanName.equals("None", ignoreCase = true)) {
+            return Result.failure(Exception("'None' is a reserved option and cannot be added as a class."))
+        }
+
+        // Duplicate name check against Supabase classes table
+        val dupCheck = api.requestJson(
+            config,
+            "GET",
+            "/rest/v1/classes?select=id,name&name=ilike.${enc(cleanName)}",
+            accessToken = token
+        )
+        if (dupCheck.isSuccess) {
+            val dupArr = api.parseJsonArraySafe(dupCheck.body)
+            for (i in 0 until dupArr.length()) {
+                val existing = dupArr.optJSONObject(i) ?: continue
+                val existingId = existing.optCleanString("id")
+                val existingName = existing.optCleanString("name")
+                if (existingName.equals(cleanName, ignoreCase = true) &&
+                    (isNew || !existingId.equals(classroom.id, ignoreCase = true))
+                ) {
+                    return Result.failure(Exception("Class '$cleanName' already exists in the classes table."))
+                }
             }
         }
+
+        val nowIso = java.time.Instant.now().toString()
+        val payloadObj = JSONObject().apply {
+            put("name", cleanName)
+            put("section", cleanSection)
+            put("updated_at", nowIso)
+            if (isNew) {
+                put("created_at", nowIso)
+            }
+        }
+
+        var res = if (isNew) {
+            requestWithMissingColumnRetry(
+                config,
+                "POST",
+                "/rest/v1/classes",
+                payloadObj,
+                token,
+                mapOf("Prefer" to "return=representation")
+            )
+        } else {
+            requestWithMissingColumnRetry(
+                config,
+                "PATCH",
+                "/rest/v1/classes?id=eq.${enc(classroom.id)}",
+                payloadObj,
+                token,
+                mapOf("Prefer" to "return=representation")
+            )
+        }
+
+        // If editing a local fallback item (cls-*) that wasn't seeded in Supabase yet, insert it cleanly
+        if (!isNew && classroom.id.startsWith("cls-") &&
+            (!res.isSuccess || api.parseJsonArraySafe(res.body).length() == 0)
+        ) {
+            val insertPayload = JSONObject(payloadObj.toString()).apply { put("created_at", nowIso) }
+            res = requestWithMissingColumnRetry(
+                config,
+                "POST",
+                "/rest/v1/classes",
+                insertPayload,
+                token,
+                mapOf("Prefer" to "return=representation")
+            )
+        }
+
+        if (!res.isSuccess) {
+            return Result.failure(Exception(res.errorMessage ?: "Failed to save class in Supabase."))
+        }
+        val arr = api.parseJsonArraySafe(res.body)
+        val o = arr.optJSONObject(0)
+            ?: return Result.failure(Exception("Class update was blocked by database permissions or record was not found."))
+        return Result.success(
+            Classroom(
+                id = o.optCleanString("id").ifBlank { classroom.id },
+                name = o.optCleanString("name").ifBlank { cleanName },
+                section = o.optCleanString("section").ifBlank { cleanSection }
+            )
+        )
+    }
+
+    suspend fun upsertSubject(
+        config: SupabaseConfig,
+        token: String,
+        subject: SubjectItem,
+        isNew: Boolean
+    ): Result<SubjectItem> {
+        val cleanName = subject.name.trim()
+        val cleanDept = subject.department.trim().ifBlank { "Academic" }
+        if (cleanName.isBlank()) {
+            return Result.failure(Exception("Subject name is required."))
+        }
+
+        // Duplicate name check against Supabase subjects table
+        val dupCheck = api.requestJson(
+            config,
+            "GET",
+            "/rest/v1/subjects?select=id,name&name=ilike.${enc(cleanName)}",
+            accessToken = token
+        )
+        if (dupCheck.isSuccess) {
+            val dupArr = api.parseJsonArraySafe(dupCheck.body)
+            for (i in 0 until dupArr.length()) {
+                val existing = dupArr.optJSONObject(i) ?: continue
+                val existingId = existing.optCleanString("id")
+                val existingName = existing.optCleanString("name")
+                if (existingName.equals(cleanName, ignoreCase = true) &&
+                    (isNew || !existingId.equals(subject.id, ignoreCase = true))
+                ) {
+                    return Result.failure(Exception("Subject '$cleanName' already exists in the subjects table."))
+                }
+            }
+        }
+
+        val nowIso = java.time.Instant.now().toString()
+        val payloadObj = JSONObject().apply {
+            put("name", cleanName)
+            put("department", cleanDept)
+            put("updated_at", nowIso)
+            if (isNew) {
+                put("created_at", nowIso)
+            }
+        }
+
+        var res = if (isNew) {
+            requestWithMissingColumnRetry(
+                config,
+                "POST",
+                "/rest/v1/subjects",
+                payloadObj,
+                token,
+                mapOf("Prefer" to "return=representation")
+            )
+        } else {
+            requestWithMissingColumnRetry(
+                config,
+                "PATCH",
+                "/rest/v1/subjects?id=eq.${enc(subject.id)}",
+                payloadObj,
+                token,
+                mapOf("Prefer" to "return=representation")
+            )
+        }
+
+        // If editing a local fallback item (sub-*) that wasn't seeded in Supabase yet, insert it cleanly
+        if (!isNew && subject.id.startsWith("sub-") &&
+            (!res.isSuccess || api.parseJsonArraySafe(res.body).length() == 0)
+        ) {
+            val insertPayload = JSONObject(payloadObj.toString()).apply { put("created_at", nowIso) }
+            res = requestWithMissingColumnRetry(
+                config,
+                "POST",
+                "/rest/v1/subjects",
+                insertPayload,
+                token,
+                mapOf("Prefer" to "return=representation")
+            )
+        }
+
+        if (!res.isSuccess) {
+            return Result.failure(Exception(res.errorMessage ?: "Failed to save subject in Supabase."))
+        }
+        val arr = api.parseJsonArraySafe(res.body)
+        val o = arr.optJSONObject(0)
+            ?: return Result.failure(Exception("Subject update was blocked by database permissions or record was not found."))
+        return Result.success(
+            SubjectItem(
+                id = o.optCleanString("id").ifBlank { subject.id },
+                name = o.optCleanString("name").ifBlank { cleanName },
+                department = o.optCleanString("department").ifBlank { cleanDept }
+            )
+        )
     }
 
     suspend fun fetchComplianceChecks(config: SupabaseConfig, token: String): List<ComplianceCheck> {
@@ -1397,9 +1656,14 @@ class ComplianceRepository(
             }
         }
         val rawReviewStatus = o.optCleanString("review_status")
+        val rawStatusStr = o.optCleanString("status")
         val seenAtVal = o.optCleanString("seen_at").takeIf { it.isNotBlank() }
         val seenByVal = o.optCleanString("seen_by").takeIf { it.isNotBlank() }
-        val parsedStatus = ReportResolutionStatus.fromKey(o.optCleanString("status"))
+        val parsedStatus = ReportResolutionStatus.fromKey(rawStatusStr)
+        val isFlagged = o.optBoolean("is_flagged", false) ||
+            rawReviewStatus.equals("FLAGGED", ignoreCase = true) ||
+            rawStatusStr.equals("FLAGGED", ignoreCase = true)
+        val rawStatusKey = rawStatusStr.ifBlank { parsedStatus.key }
         val isSeen = rawReviewStatus.equals("SEEN", ignoreCase = true) ||
             rawReviewStatus.equals("PENDING", ignoreCase = true) ||
             parsedStatus != ReportResolutionStatus.OPEN ||
@@ -1493,7 +1757,9 @@ class ComplianceRepository(
             session = o.optCleanString("session").takeIf { it.isNotBlank() },
             isGroupReport = isGroupReportVal,
             groupMembers = parsedGroupMembers,
-            exceptionTags = parsedExceptionTags
+            exceptionTags = parsedExceptionTags,
+            isFlagged = isFlagged,
+            rawStatusKey = rawStatusKey
         )
     }
 
@@ -1719,7 +1985,8 @@ class ComplianceRepository(
         session: UserSession,
         reportId: String,
         seen: Boolean,
-        clearPendingToInReview: Boolean = false
+        clearPendingToInReview: Boolean = false,
+        preserveStatus: ReportResolutionStatus? = null
     ): Result<ComplianceReport> {
         val updates = JSONObject().apply {
             if (seen) {
@@ -1735,7 +2002,11 @@ class ComplianceRepository(
                 put("is_seen", false)
                 put("seen_at", JSONObject.NULL)
                 put("seen_by", JSONObject.NULL)
-                put("status", ReportResolutionStatus.OPEN.key)
+                if (preserveStatus != ReportResolutionStatus.REJECTED &&
+                    preserveStatus != ReportResolutionStatus.ACTION_REQUIRED
+                ) {
+                    put("status", ReportResolutionStatus.OPEN.key)
+                }
             }
         }
         return updateReport(config, session.accessToken, reportId, updates)
@@ -1896,7 +2167,8 @@ class ComplianceRepository(
         reportNumber: String,
         file: File,
         mimeType: String,
-        reportId: String? = null
+        reportId: String? = null,
+        precomputedThumbBytes: ByteArray? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val bytes = file.readBytes()
         uploadBytesToB2(
@@ -1908,7 +2180,8 @@ class ComplianceRepository(
             mimeType = mimeType,
             category = "evidence",
             reportId = reportId ?: reportNumber,
-            generateThumbnail = true
+            generateThumbnail = true,
+            precomputedThumbBytes = precomputedThumbBytes
         )
     }
 
@@ -1947,11 +2220,17 @@ class ComplianceRepository(
         mimeType: String,
         category: String = "evidence",
         reportId: String? = null,
-        generateThumbnail: Boolean = true
+        generateThumbnail: Boolean = true,
+        precomputedThumbBytes: ByteArray? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!config.isB2Configured) {
             return@withContext Result.failure(
-                Exception("Web storage backend URL (API_BASE_URL) is not configured. Open Connection Setup to configure it.")
+                Exception("Web storage backend URL (API_BASE_URL) is not configured.")
+            )
+        }
+        if (token.isBlank()) {
+            return@withContext Result.failure(
+                Exception("Your login session expired. Please sign out and sign in again.")
             )
         }
         val maxBytes = 50 * 1024 * 1024
@@ -1959,6 +2238,7 @@ class ComplianceRepository(
             return@withContext Result.failure(Exception("Evidence file exceeds 50 MB upload limit."))
         }
 
+        val resolvedMime = resolveUploadMimeType(mimeType, fileName)
         val cleanScope = reportScopeId
             .trim()
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -1974,55 +2254,293 @@ class ComplianceRepository(
             .ifBlank { "file" }
             .take(64)
         val ext = rawExt.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").ifBlank {
-            mimeToExtension(mimeType)
+            mimeToExtension(resolvedMime)
         }
 
-        val objectPath = "evidence/$cleanScope/$random16Hex/$sanitizedBaseName.$ext"
-        val uploadEndpoint = "${config.normalizedApiBaseUrl}/api/storage/b2/upload"
+        val cleanFileName = "$sanitizedBaseName.$ext"
+        val objectPath = "evidence/$cleanScope/$random16Hex/$cleanFileName"
+        val validUuidReportId = reportId?.trim()?.takeIf { isUuid(it) }
         val baseHeaders = buildB2AuthHeaders(config, token)
-        val uploadHeaders = baseHeaders + buildMap {
-            put("x-object-path", enc(objectPath))
-            put("x-content-type", mimeType)
-            put("x-file-name", enc("$sanitizedBaseName.$ext"))
-            put("x-category", category)
-            if (!reportId.isNullOrBlank()) {
-                put("x-report-id", reportId)
-            }
+
+        val uploadResult = uploadObjectViaProxyOrDirect(
+            config = config,
+            baseHeaders = baseHeaders,
+            objectPath = objectPath,
+            cleanFileName = cleanFileName,
+            mimeType = resolvedMime,
+            category = category,
+            validUuidReportId = validUuidReportId,
+            bytes = bytes
+        )
+        if (uploadResult.isFailure) {
+            return@withContext Result.failure(
+                uploadResult.exceptionOrNull() ?: Exception("Failed to upload evidence to Backblaze B2.")
+            )
         }
 
-        val res = api.postRawBytesToUrl(uploadEndpoint, bytes, uploadHeaders)
-        if (!res.isSuccess) {
-            return@withContext Result.failure(Exception(res.errorMessage ?: "Failed to upload evidence to Backblaze B2."))
-        }
-
-        // Best-effort companion WebP thumbnail for images/videos (matches web admin convention)
-        if (generateThumbnail && (mimeType.startsWith("image/", true) || mimeType.startsWith("video/", true))) {
-            runCatching {
-                val thumbBytes = createWebpThumbnailBytes(bytes, mimeType)
-                if (thumbBytes != null && thumbBytes.isNotEmpty()) {
-                    val thumbPath = "evidence/$cleanScope/$random16Hex/thumb_$sanitizedBaseName.webp"
-                    val thumbHeaders = baseHeaders + buildMap {
-                        put("x-object-path", enc(thumbPath))
-                        put("x-content-type", "image/webp")
-                        put("x-file-name", enc("thumb_$sanitizedBaseName.webp"))
-                        put("x-category", "thumbnail")
-                        if (!reportId.isNullOrBlank()) {
-                            put("x-report-id", reportId)
-                        }
-                    }
-                    api.postRawBytesToUrl(uploadEndpoint, thumbBytes, thumbHeaders)
-                }
-            }
-        }
-
-        val obj = api.parseJsonObjectSafe(res.body)
+        val obj = uploadResult.getOrThrow()
         val returnedProxy = obj.optCleanString("proxyUrl")
         val returnedPath = obj.optCleanString("path").ifBlank { objectPath }
         val canonicalProxyUrl = when {
             returnedProxy.startsWith("/api/storage/b2/file") -> returnedProxy
             else -> "/api/storage/b2/file?path=${enc(returnedPath)}"
         }
+
+        // Zero-egress local playback on uploading device: persist uploaded binary immediately
+        runCatching {
+            MediaCacheManager.cacheMediaBytes(
+                context = context,
+                rawPathOrUrl = returnedPath,
+                bytes = bytes,
+                mimeType = resolvedMime,
+                source = "uploaded"
+            )
+        }
+
+        // Best-effort companion WebP thumbnail for images/videos (matches web admin convention)
+        if (generateThumbnail && (resolvedMime.startsWith("image/", true) || resolvedMime.startsWith("video/", true))) {
+            runCatching {
+                val thumbBytes = precomputedThumbBytes?.takeIf { it.isNotEmpty() }
+                    ?: createWebpThumbnailBytes(bytes, resolvedMime)
+                if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                    val thumbFileName = "thumb_$sanitizedBaseName.webp"
+                    val thumbPath = "evidence/$cleanScope/$random16Hex/$thumbFileName"
+                    val thumbUpload = uploadObjectViaProxyOrDirect(
+                        config = config,
+                        baseHeaders = baseHeaders,
+                        objectPath = thumbPath,
+                        cleanFileName = thumbFileName,
+                        mimeType = "image/webp",
+                        category = "thumbnail",
+                        validUuidReportId = validUuidReportId,
+                        bytes = thumbBytes
+                    )
+                    if (thumbUpload.isSuccess) {
+                        MediaCacheManager.cacheMediaBytes(
+                            context = context,
+                            rawPathOrUrl = thumbPath,
+                            bytes = thumbBytes,
+                            mimeType = "image/webp",
+                            source = "uploaded"
+                        )
+                    }
+                }
+            }
+        }
+
         Result.success(canonicalProxyUrl)
+    }
+
+    private suspend fun uploadObjectViaProxyOrDirect(
+        config: SupabaseConfig,
+        baseHeaders: Map<String, String>,
+        objectPath: String,
+        cleanFileName: String,
+        mimeType: String,
+        category: String,
+        validUuidReportId: String?,
+        bytes: ByteArray
+    ): Result<JSONObject> {
+        val safeProxyCeiling = 4_000_000 // Comfortably below Vercel's 4.5 MB serverless body limit
+        val proxyEndpoint = "${config.normalizedApiBaseUrl}/api/storage/b2/upload"
+        val proxyHeaders = baseHeaders + buildMap {
+            put("x-object-path", objectPath)
+            put("x-content-type", mimeType)
+            put("x-file-name", cleanFileName)
+            put("x-category", category)
+            if (validUuidReportId != null) {
+                put("x-report-id", validUuidReportId)
+            }
+        }
+
+        if (bytes.size <= safeProxyCeiling) {
+            val proxyRes = api.postRawBytesToUrl(proxyEndpoint, bytes, proxyHeaders)
+            if (proxyRes.isSuccess) {
+                return Result.success(api.parseJsonObjectSafe(proxyRes.body))
+            }
+            if (proxyRes.code != 413) {
+                return Result.failure(Exception(proxyRes.errorMessage ?: "Failed to upload evidence (HTTP ${proxyRes.code})."))
+            }
+        }
+
+        // Step A: Direct B2 upload via backend-issued upload URL (bypasses Vercel 4.5 MB body limit)
+        val directAttempt = tryDirectB2Upload(
+            config = config,
+            baseHeaders = baseHeaders,
+            objectPath = objectPath,
+            cleanFileName = cleanFileName,
+            mimeType = mimeType,
+            category = category,
+            validUuidReportId = validUuidReportId,
+            bytes = bytes
+        )
+        if (directAttempt.isSuccess) {
+            return directAttempt
+        }
+
+        // Last-chance proxy fallback only if payload is right near 4.0-4.35 MB and Step A endpoint isn't deployed
+        if (bytes.size in (safeProxyCeiling + 1)..4_350_000) {
+            val fallbackProxy = api.postRawBytesToUrl(proxyEndpoint, bytes, proxyHeaders)
+            if (fallbackProxy.isSuccess) {
+                return Result.success(api.parseJsonObjectSafe(fallbackProxy.body))
+            }
+        }
+
+        val sizeMb = String.format(Locale.US, "%.1f", bytes.size / (1024.0 * 1024.0))
+        val directErr = directAttempt.exceptionOrNull()?.message.orEmpty()
+        val finalMsg = if (bytes.size > safeProxyCeiling && directErr.contains("404")) {
+            "File is $sizeMb MB, which exceeds the web server's 4.5 MB proxy limit. Attach a shorter/smaller clip or enable /api/storage/b2/upload-url on your web backend."
+        } else {
+            directErr.ifBlank { "Failed to upload $sizeMb MB evidence file to Backblaze B2." }
+        }
+        return Result.failure(Exception(finalMsg))
+    }
+
+    private suspend fun tryDirectB2Upload(
+        config: SupabaseConfig,
+        baseHeaders: Map<String, String>,
+        objectPath: String,
+        cleanFileName: String,
+        mimeType: String,
+        category: String,
+        validUuidReportId: String?,
+        bytes: ByteArray
+    ): Result<JSONObject> {
+        val uploadUrlEndpoint = "${config.normalizedApiBaseUrl}/api/storage/b2/upload-url"
+        val reqPayload = JSONObject().apply {
+            put("path", objectPath)
+            put("objectPath", objectPath)
+            put("fileName", cleanFileName)
+            put("contentType", mimeType)
+            put("mimeType", mimeType)
+            put("category", category)
+            put("size", bytes.size)
+            put("sizeBytes", bytes.size)
+            if (validUuidReportId != null) {
+                put("reportId", validUuidReportId)
+            }
+        }.toString()
+
+        val authRes = api.postJsonToUrl(uploadUrlEndpoint, reqPayload, baseHeaders)
+        if (!authRes.isSuccess) {
+            return Result.failure(Exception(authRes.errorMessage ?: "Unable to obtain direct upload URL (HTTP ${authRes.code})."))
+        }
+
+        val meta = api.parseJsonObjectSafe(authRes.body)
+        val uploadUrl = meta.optCleanString("uploadUrl")
+            .ifBlank { meta.optCleanString("signedUrl") }
+            .ifBlank { meta.optCleanString("presignedUrl") }
+            .ifBlank { meta.optCleanString("url") }
+        if (uploadUrl.isBlank()) {
+            return Result.failure(Exception("Web backend did not return a direct B2 uploadUrl."))
+        }
+
+        val resolvedObjectPath = meta.optCleanString("path")
+            .ifBlank { meta.optCleanString("objectPath") }
+            .ifBlank { meta.optCleanString("fileName") }
+            .ifBlank { objectPath }
+        val authToken = meta.optCleanString("authorizationToken")
+        val explicitMethod = meta.optCleanString("method").uppercase(Locale.US)
+        val extraHeadersObj = meta.optJSONObject("headers")
+        val extraHeaders = buildMap {
+            if (extraHeadersObj != null) {
+                val keys = extraHeadersObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = extraHeadersObj.optCleanString(k)
+                    if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                }
+            }
+        }
+
+        val uploadRes = if (authToken.isNotBlank() || explicitMethod == "POST") {
+            // Backblaze B2 Native b2_upload_file API
+            val sha1Hex = sha1Hex(bytes)
+            val b2Headers = buildMap {
+                putAll(extraHeaders)
+                if (authToken.isNotBlank()) put("Authorization", authToken)
+                if (!containsKey("X-Bz-File-Name")) {
+                    put("X-Bz-File-Name", encodeB2PathPreservingSlashes(resolvedObjectPath))
+                }
+                if (!containsKey("X-Bz-Content-Sha1")) {
+                    put("X-Bz-Content-Sha1", sha1Hex)
+                }
+            }
+            api.postRawBytesToUrl(uploadUrl, bytes, b2Headers, contentType = mimeType)
+        } else {
+            // S3-compatible presigned PUT upload
+            api.putRawBytesToUrl(uploadUrl, bytes, extraHeaders, contentType = mimeType)
+        }
+
+        if (!uploadRes.isSuccess) {
+            return Result.failure(Exception(uploadRes.errorMessage ?: "Direct Backblaze B2 upload failed (HTTP ${uploadRes.code})."))
+        }
+
+        // Notify backend if it provided a completion/registration hook (optional best-effort)
+        val confirmUrlRaw = meta.optCleanString("confirmUrl")
+            .ifBlank { meta.optCleanString("completeUrl") }
+            .ifBlank { meta.optCleanString("registerUrl") }
+        if (confirmUrlRaw.isNotBlank()) {
+            val fullConfirmUrl = when {
+                confirmUrlRaw.startsWith("http://", true) || confirmUrlRaw.startsWith("https://", true) -> confirmUrlRaw
+                confirmUrlRaw.startsWith("/") -> "${config.normalizedApiBaseUrl}$confirmUrlRaw"
+                else -> "${config.normalizedApiBaseUrl}/$confirmUrlRaw"
+            }
+            val uploadRespObj = api.parseJsonObjectSafe(uploadRes.body)
+            val confirmPayload = JSONObject().apply {
+                put("path", resolvedObjectPath)
+                put("fileName", cleanFileName)
+                put("contentType", mimeType)
+                put("size", bytes.size)
+                put("category", category)
+                if (validUuidReportId != null) put("reportId", validUuidReportId)
+                val b2FileId = uploadRespObj.optCleanString("fileId")
+                if (b2FileId.isNotBlank()) put("b2FileId", b2FileId)
+            }.toString()
+            runCatching { api.postJsonToUrl(fullConfirmUrl, confirmPayload, baseHeaders) }
+        }
+
+        return Result.success(
+            JSONObject().apply {
+                put("path", resolvedObjectPath)
+                put("proxyUrl", "/api/storage/b2/file?path=${enc(resolvedObjectPath)}")
+            }
+        )
+    }
+
+    private fun sha1Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-1").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun encodeB2PathPreservingSlashes(path: String): String =
+        path.trimStart('/')
+            .split('/')
+            .joinToString("/") { segment -> URLEncoder.encode(segment, "UTF-8").replace("+", "%20") }
+
+    private fun resolveUploadMimeType(mimeType: String, fileName: String): String {
+        val trimmed = mimeType.trim().lowercase(Locale.US)
+        if (trimmed.isNotBlank() && trimmed != "application/octet-stream" && trimmed != "*/*") {
+            return trimmed
+        }
+        return when (fileName.substringAfterLast('.', "").lowercase(Locale.US)) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic" -> "image/heic"
+            "mp4" -> "video/mp4"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "m4a", "aac" -> "audio/mp4"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "pdf" -> "application/pdf"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "txt" -> "text/plain"
+            else -> "application/octet-stream"
+        }
     }
 
     private fun createWebpThumbnailBytes(bytes: ByteArray, mimeType: String): ByteArray? {
@@ -2310,6 +2828,87 @@ class ComplianceRepository(
         return Result.success(fullUrl)
     }
 
+    /**
+     * Resolves any cacheable evidence asset via the 2 GB persistent LRU device cache first,
+     * falling back to a single deduplicated network download and storing locally for future opens.
+     */
+    suspend fun resolveOrCacheEvidenceFile(
+        config: SupabaseConfig,
+        token: String,
+        storedPathOrUrl: String
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val raw = storedPathOrUrl.trim()
+        if (raw.isBlank()) return@withContext Result.failure(Exception("Evidence path is empty."))
+
+        MediaCacheManager.getCachedMediaFile(context, raw)?.let { cached ->
+            return@withContext Result.success(cached)
+        }
+
+        if (!MediaCacheManager.isCacheableMediaPath(raw)) {
+            return@withContext Result.failure(Exception("Path excluded from persistent media cache."))
+        }
+
+        MediaCacheManager.deduplicatedFetch(raw) {
+            MediaCacheManager.getCachedMediaFile(context, raw)?.let { cached ->
+                return@deduplicatedFetch Result.success(cached)
+            }
+
+            val ref = parseMediaReference(raw)
+            val tmpDir = File(context.cacheDir, "media_fetch_tmp").apply { mkdirs() }
+            val ext = MediaCacheManager.canonicalObjectKey(raw)
+                .substringAfterLast('.', "")
+                .replace(Regex("[^a-zA-Z0-9]"), "")
+                .takeIf { it.length in 2..5 } ?: "bin"
+            val tmpFile = File(tmpDir, "dl_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext")
+
+            try {
+                val signedRes = getSignedEvidenceUrl(config, token, raw)
+                val downloadResult: Result<File> = if (signedRes.isSuccess) {
+                    val resolvedUrl = signedRes.getOrThrow()
+                    val headers = if (isB2FileProxyUrl(config, resolvedUrl)) {
+                        buildB2AuthHeaders(config, token)
+                    } else {
+                        emptyMap()
+                    }
+                    val firstTry = api.downloadToFile(resolvedUrl, tmpFile, headers)
+                    if (firstTry.isSuccess) {
+                        firstTry
+                    } else if (ref is ParsedMediaRef.B2Object && config.isB2Configured && !isB2FileProxyUrl(config, resolvedUrl)) {
+                        val proxyUrl = "${config.normalizedApiBaseUrl}/api/storage/b2/file?path=${enc(ref.objectPath)}&proxy=1"
+                        api.downloadToFile(proxyUrl, tmpFile, buildB2AuthHeaders(config, token))
+                    } else {
+                        firstTry
+                    }
+                } else if (ref is ParsedMediaRef.B2Object && config.isB2Configured) {
+                    val proxyUrl = "${config.normalizedApiBaseUrl}/api/storage/b2/file?path=${enc(ref.objectPath)}&proxy=1"
+                    api.downloadToFile(proxyUrl, tmpFile, buildB2AuthHeaders(config, token))
+                } else {
+                    Result.failure(signedRes.exceptionOrNull() ?: Exception("Unable to resolve evidence URL."))
+                }
+
+                if (downloadResult.isFailure) {
+                    return@deduplicatedFetch Result.failure(
+                        downloadResult.exceptionOrNull() ?: Exception("Unable to download evidence.")
+                    )
+                }
+
+                val cached = MediaCacheManager.cacheMediaFile(
+                    context = context,
+                    rawPathOrUrl = raw,
+                    sourceFile = tmpFile,
+                    source = "downloaded"
+                )
+                if (cached != null && cached.exists()) {
+                    Result.success(cached)
+                } else {
+                    Result.failure(Exception("Unable to persist evidence into local cache."))
+                }
+            } finally {
+                runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
     suspend fun downloadEvidenceToCache(
         config: SupabaseConfig,
         token: String,
@@ -2320,31 +2919,64 @@ class ComplianceRepository(
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
             .ifBlank { "evidence_${System.currentTimeMillis()}" }
         val ref = parseMediaReference(storedPathOrUrl)
-        val downloadDir = File(context.cacheDir, "evidence_downloads")
+        val downloadDir = File(context.cacheDir, "evidence_downloads").apply { mkdirs() }
+        val canonicalExt = MediaCacheManager.canonicalObjectKey(storedPathOrUrl)
+            .substringAfterLast('.', "")
+            .takeIf { it.length in 2..5 }
+        val resolvedFileName = if (!safeName.contains('.') && !canonicalExt.isNullOrBlank()) "$safeName.$canonicalExt" else safeName
 
-        when (ref) {
+        // Serve directly from persistent B2 media cache without any extra download egress
+        MediaCacheManager.getCachedMediaFile(context, storedPathOrUrl)?.let { cachedFile ->
+            val outFile = File(downloadDir, resolvedFileName)
+            runCatching {
+                cachedFile.copyTo(outFile, overwrite = true)
+            }.onSuccess {
+                return@withContext Result.success(outFile)
+            }
+        }
+
+        val freshDownload = when (ref) {
             is ParsedMediaRef.B2Object -> {
                 if (config.isB2Configured) {
                     val url = "${config.normalizedApiBaseUrl}/api/storage/b2/file?path=${enc(ref.objectPath)}&download=1"
                     val headers = buildB2AuthHeaders(config, token)
-                    val ext = ref.objectPath.substringAfterLast('.', "").takeIf { it.length in 2..5 }
-                    val fileName = if (!safeName.contains('.') && !ext.isNullOrBlank()) "$safeName.$ext" else safeName
-                    val direct = api.downloadToFile(url, File(downloadDir, fileName), headers)
-                    if (direct.isSuccess) return@withContext direct
+                    val direct = api.downloadToFile(url, File(downloadDir, resolvedFileName), headers)
+                    if (direct.isSuccess) {
+                        direct
+                    } else {
+                        val signed = getSignedEvidenceUrl(config, token, storedPathOrUrl).getOrElse {
+                            return@withContext Result.failure(it)
+                        }
+                        val extraHeaders = if (isB2FileProxyUrl(config, signed)) buildB2AuthHeaders(config, token) else emptyMap()
+                        api.downloadToFile(signed, File(downloadDir, resolvedFileName), extraHeaders)
+                    }
+                } else {
+                    val signed = getSignedEvidenceUrl(config, token, storedPathOrUrl).getOrElse {
+                        return@withContext Result.failure(it)
+                    }
+                    val extraHeaders = if (isB2FileProxyUrl(config, signed)) buildB2AuthHeaders(config, token) else emptyMap()
+                    api.downloadToFile(signed, File(downloadDir, resolvedFileName), extraHeaders)
                 }
-                val signed = getSignedEvidenceUrl(config, token, storedPathOrUrl).getOrElse {
-                    return@withContext Result.failure(it)
-                }
-                val extraHeaders = if (isB2FileProxyUrl(config, signed)) buildB2AuthHeaders(config, token) else emptyMap()
-                api.downloadToFile(signed, File(downloadDir, safeName), extraHeaders)
             }
             else -> {
                 val signed = getSignedEvidenceUrl(config, token, storedPathOrUrl).getOrElse {
                     return@withContext Result.failure(it)
                 }
-                api.downloadToFile(signed, File(downloadDir, safeName))
+                api.downloadToFile(signed, File(downloadDir, resolvedFileName))
             }
         }
+
+        freshDownload.onSuccess { downloaded ->
+            runCatching {
+                MediaCacheManager.cacheMediaFile(
+                    context = context,
+                    rawPathOrUrl = storedPathOrUrl,
+                    sourceFile = downloaded,
+                    source = "downloaded"
+                )
+            }
+        }
+        freshDownload
     }
 
     suspend fun deleteEvidenceMedia(
@@ -2354,6 +2986,7 @@ class ComplianceRepository(
     ): Result<Unit> {
         val raw = pathOrUrl.trim()
         if (raw.isBlank()) return Result.success(Unit)
+        runCatching { MediaCacheManager.evictCachedMedia(context, raw) }
         val ref = parseMediaReference(raw)
         if (ref is ParsedMediaRef.SupabaseLegacy || ref is ParsedMediaRef.DirectUrl) {
             return Result.success(Unit)
@@ -2362,6 +2995,9 @@ class ComplianceRepository(
             return Result.failure(Exception("Web storage backend URL (API_BASE_URL) is not configured."))
         }
         val objectPath = (ref as ParsedMediaRef.B2Object).objectPath
+        signedUrlCache.remove(raw)
+        signedUrlCache.remove(objectPath)
+        runCatching { MediaCacheManager.evictCachedMedia(context, objectPath) }
         val payload = JSONObject().apply {
             put("path", objectPath)
         }.toString()

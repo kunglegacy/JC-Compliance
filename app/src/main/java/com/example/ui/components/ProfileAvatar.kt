@@ -89,23 +89,36 @@ fun ProfileAvatar(
         }
     }
 
+    val inMemoryCachedFile = remember(trimmedUrl) {
+        if (trimmedUrl.isBlank()) null else MediaCacheManager.getInMemoryCachedFile(trimmedUrl)
+    }
+
+    var isOfflineCachedOnly by remember(trimmedUrl) { mutableStateOf(inMemoryCachedFile != null) }
     var resolvedUrl by remember(trimmedUrl) {
         mutableStateOf(
             when {
                 trimmedUrl.isBlank() -> null
+                inMemoryCachedFile != null -> inMemoryCachedFile.absolutePath
                 !needsSigning -> trimmedUrl
                 else -> null
             }
         )
     }
-    var isOfflineCachedOnly by remember(trimmedUrl) { mutableStateOf(false) }
     var loadFailed by remember(trimmedUrl, resolvedUrl) { mutableStateOf(false) }
 
     LaunchedEffect(trimmedUrl, needsSigning, cacheKey) {
         loadFailed = false
-        isOfflineCachedOnly = false
         if (trimmedUrl.isBlank()) {
+            isOfflineCachedOnly = false
             resolvedUrl = null
+            return@LaunchedEffect
+        }
+        val persistedCachedFile = withContext(Dispatchers.IO) {
+            MediaCacheManager.getCachedMediaFile(context, trimmedUrl)
+        }
+        if (persistedCachedFile != null) {
+            isOfflineCachedOnly = true
+            resolvedUrl = persistedCachedFile.absolutePath
             return@LaunchedEffect
         }
         val cachedOnDisk = withContext(Dispatchers.IO) {
@@ -117,6 +130,7 @@ fun ProfileAvatar(
             resolvedUrl = "https://offline-cache.invalid/$cacheKey"
             return@LaunchedEffect
         }
+        isOfflineCachedOnly = false
         if (!needsSigning) {
             resolvedUrl = trimmedUrl
             return@LaunchedEffect

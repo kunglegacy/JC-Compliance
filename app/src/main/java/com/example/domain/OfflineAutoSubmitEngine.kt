@@ -46,7 +46,7 @@ object OfflineAutoSubmitEngine {
         val queuedDrafts = draftRepo.listQueuedForAutoSubmit(initialSession.userId)
         if (queuedDrafts.isEmpty()) return@withLock AutoSubmitBatchResult()
 
-        val activeSession = remoteRepo.refreshSession(config, initialSession).getOrNull()?.also {
+        var activeSession = remoteRepo.refreshSession(config, initialSession).getOrNull()?.also {
             prefs.saveSession(it)
         } ?: initialSession
 
@@ -89,25 +89,32 @@ object OfflineAutoSubmitEngine {
                 }
 
                 val pathOrUri = item.pathOrUri
-                val compressedRes = when {
-                    isImage && pathOrUri.startsWith("/") ->
-                        MediaCompressor.compressImageFile(appContext, File(pathOrUri)) {}
-                    isImage ->
-                        MediaCompressor.compressImageUri(appContext, Uri.parse(pathOrUri)) {}
-                    isVideo && pathOrUri.startsWith("/") ->
-                        MediaCompressor.compressVideoFile(appContext, File(pathOrUri)) {}
-                    isVideo ->
-                        MediaCompressor.compressVideoUri(appContext, Uri.parse(pathOrUri)) {}
-                    else -> null
+                val isPreOptimized = item.alreadyCompressed &&
+                    pathOrUri.startsWith("/") &&
+                    File(pathOrUri).exists()
+                val compressedRes = if (isPreOptimized) {
+                    null
+                } else {
+                    when {
+                        isImage && pathOrUri.startsWith("/") ->
+                            MediaCompressor.compressImageFile(appContext, File(pathOrUri)) {}
+                        isImage ->
+                            MediaCompressor.compressImageUri(appContext, Uri.parse(pathOrUri)) {}
+                        isVideo && pathOrUri.startsWith("/") ->
+                            MediaCompressor.compressVideoFile(appContext, File(pathOrUri)) {}
+                        isVideo ->
+                            MediaCompressor.compressVideoUri(appContext, Uri.parse(pathOrUri)) {}
+                        else -> null
+                    }
                 }
                 val compressedFile = compressedRes?.getOrNull()?.file
                 val compressedMime = compressedRes?.getOrNull()?.mimeType
 
-                val upRes = when {
+                suspend fun attemptUpload(token: String): Result<String> = when {
                     compressedFile != null && compressedFile.exists() ->
                         remoteRepo.uploadEvidenceFile(
                             config = config,
-                            token = activeSession.accessToken,
+                            token = token,
                             reportNumber = reportNumber,
                             file = compressedFile,
                             mimeType = compressedMime ?: defaultMime,
@@ -120,7 +127,7 @@ object OfflineAutoSubmitEngine {
                         } else {
                             remoteRepo.uploadEvidenceFile(
                                 config = config,
-                                token = activeSession.accessToken,
+                                token = token,
                                 reportNumber = reportNumber,
                                 file = rawFile,
                                 mimeType = defaultMime,
@@ -131,12 +138,29 @@ object OfflineAutoSubmitEngine {
                     else ->
                         remoteRepo.uploadEvidenceUri(
                             config = config,
-                            token = activeSession.accessToken,
+                            token = token,
                             reportNumber = reportNumber,
                             uri = Uri.parse(pathOrUri),
                             fallbackMime = defaultMime,
                             reportId = reportNumber
                         ).map { it.first }
+                }
+
+                var upRes = attemptUpload(activeSession.accessToken)
+                val errMsg = upRes.exceptionOrNull()?.message.orEmpty()
+                if (upRes.isFailure && (
+                        errMsg.contains("401", ignoreCase = true) ||
+                            errMsg.contains("Unauthorized", ignoreCase = true) ||
+                            errMsg.contains("Authentication rejected", ignoreCase = true) ||
+                            errMsg.contains("Session expired", ignoreCase = true)
+                        )
+                ) {
+                    val refreshed = remoteRepo.refreshSession(config, activeSession, force = true).getOrNull()
+                    if (refreshed != null && refreshed.accessToken.isNotBlank() && refreshed.accessToken != activeSession.accessToken) {
+                        prefs.saveSession(refreshed)
+                        activeSession = refreshed
+                        upRes = attemptUpload(activeSession.accessToken)
+                    }
                 }
 
                 if (compressedFile != null && compressedFile.exists() && compressedFile.absolutePath.contains("cache")) {

@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -32,9 +33,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.model.Classroom
 import com.example.data.model.ComplianceReport
 import com.example.data.model.DirectorateUser
 import com.example.data.model.StaffMember
+import com.example.data.model.SubjectItem
 import com.example.data.model.SystemSettings
 import com.example.data.model.UserRole
 import com.example.ui.components.AtmosphericGlassBackground
@@ -50,15 +53,24 @@ fun AdminScreen(
     userRole: UserRole,
     reports: List<ComplianceReport>,
     staffList: List<StaffMember>,
+    classes: List<Classroom>,
+    subjects: List<SubjectItem>,
+    classesSyncedFromSupabase: Boolean,
+    subjectsSyncedFromSupabase: Boolean,
+    supabaseUrl: String,
     directorateUsers: List<DirectorateUser>,
     settings: SystemSettings,
     isLoading: Boolean,
+    isRefreshing: Boolean,
     onNavigateSubScreen: (String) -> Unit,
     onBackToAccount: () -> Unit,
     onSaveStaff: (StaffMember, Boolean, () -> Unit) -> Unit,
     onToggleStaffArchive: (StaffMember) -> Unit,
     onReassignStaffConflict: (StaffMember, String, StaffMember, Boolean, () -> Unit) -> Unit,
     onArchiveStaffConflict: (StaffMember, StaffMember, Boolean, () -> Unit) -> Unit,
+    onRefreshClassesAndSubjects: () -> Unit,
+    onSaveClass: (Classroom, Boolean, () -> Unit) -> Unit,
+    onSaveSubject: (SubjectItem, Boolean, () -> Unit) -> Unit,
     onSelectReport: (ComplianceReport) -> Unit,
     onUpdateUserRole: (DirectorateUser, UserRole) -> Unit,
     onToggleUserStatus: (DirectorateUser) -> Unit,
@@ -85,6 +97,20 @@ fun AdminScreen(
             onReassignConflict = onReassignStaffConflict,
             onArchiveConflict = onArchiveStaffConflict,
             onSelectReport = onSelectReport,
+            onBack = { onNavigateSubScreen("hub") }
+        )
+
+        "classes_subjects" -> ClassesAndSubjectsScreen(
+            classes = classes,
+            subjects = subjects,
+            classesSyncedFromSupabase = classesSyncedFromSupabase,
+            subjectsSyncedFromSupabase = subjectsSyncedFromSupabase,
+            supabaseUrl = supabaseUrl,
+            isLoading = isLoading,
+            isRefreshing = isRefreshing,
+            onRefreshFromSupabase = onRefreshClassesAndSubjects,
+            onSaveClass = onSaveClass,
+            onSaveSubject = onSaveSubject,
             onBack = { onNavigateSubScreen("hub") }
         )
 
@@ -183,6 +209,17 @@ fun AdminScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                                 onClick = { onNavigateSubScreen("staff_register") },
                                 testTag = "admin_staff_register_card"
+                            )
+                        }
+
+                        item {
+                            AdminHubRow(
+                                icon = Icons.AutoMirrored.Filled.MenuBook,
+                                title = "Classes & Subjects",
+                                subtitle = "${classes.size} classes • ${subjects.size} subjects • Supabase tables",
+                                tint = ext.amber,
+                                onClick = { onNavigateSubScreen("classes_subjects") },
+                                testTag = "admin_classes_subjects_card"
                             )
                         }
 

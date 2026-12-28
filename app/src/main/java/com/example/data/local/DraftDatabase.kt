@@ -58,6 +58,7 @@ data class DraftEntity(
                         put("pathOrUri", item.pathOrUri)
                         put("mediaType", item.mediaType)
                         put("capturedAtLabel", item.capturedAtLabel)
+                        put("alreadyCompressed", item.alreadyCompressed)
                     }
                 )
             }
@@ -78,7 +79,8 @@ data class DraftEntity(
                                     id = o.optString("id").ifBlank { "dm_${i}_${path.hashCode()}" },
                                     pathOrUri = path,
                                     mediaType = o.optString("mediaType", "image"),
-                                    capturedAtLabel = o.optString("capturedAtLabel")
+                                    capturedAtLabel = o.optString("capturedAtLabel"),
+                                    alreadyCompressed = o.optBoolean("alreadyCompressed", false)
                                 )
                             )
                         }
@@ -413,7 +415,8 @@ class DraftRepository(private val context: Context) {
                     id = att.id.ifBlank { "dm_${now}_$index" },
                     pathOrUri = encryptedBucketPath,
                     mediaType = mediaType,
-                    capturedAtLabel = att.displayName.ifBlank { stamp }
+                    capturedAtLabel = att.displayName.ifBlank { stamp },
+                    alreadyCompressed = att.alreadyCompressed
                 )
             )
         }
