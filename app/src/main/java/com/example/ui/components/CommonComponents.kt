@@ -27,7 +27,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -62,7 +61,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -397,7 +395,7 @@ fun GlassCapsuleProgressBar(
 @Composable
 fun SchoolCrestBadge(size: Dp = 56.dp, modifier: Modifier = Modifier) {
     Image(
-        painter = painterResource(id = R.drawable.ic_jcbest_crest),
+        painter = painterResource(id = R.drawable.jcbest_crest),
         contentDescription = "JC-Best Schools International Crest",
         contentScale = ContentScale.Fit,
         modifier = modifier.size(size)
@@ -529,12 +527,12 @@ fun StatusPill(
 }
 
 @Composable
-fun SeenBadge(isSeen: Boolean, isPending: Boolean = false) {
+fun SeenBadge(isSeen: Boolean) {
     val ext = ComplianceTheme.extended
-    when {
-        isPending -> StatusPill("PENDING", ext.amber, ext.amberContainer, Icons.Default.Schedule)
-        isSeen -> StatusPill("REVIEWED", ext.emerald, ext.emeraldContainer, Icons.Default.Visibility)
-        else -> StatusPill("UNSEEN", ext.amber, ext.amberContainer, Icons.Default.VisibilityOff)
+    if (isSeen) {
+        StatusPill("SEEN", ext.emerald, ext.emeraldContainer, Icons.Default.Visibility)
+    } else {
+        StatusPill("UNSEEN", ext.amber, ext.amberContainer, Icons.Default.VisibilityOff)
     }
 }
 
@@ -542,38 +540,13 @@ fun SeenBadge(isSeen: Boolean, isPending: Boolean = false) {
 fun ResolutionBadge(status: ReportResolutionStatus) {
     val ext = ComplianceTheme.extended
     val (fg, bg) = when (status) {
-        ReportResolutionStatus.ACCEPTED -> ext.emerald to ext.emeraldContainer
+        ReportResolutionStatus.RESOLVED -> ext.emerald to ext.emeraldContainer
         ReportResolutionStatus.REJECTED -> ext.rose to ext.roseContainer
-        ReportResolutionStatus.ACTION_REQUIRED -> Color(0xFFFF6B2C) to Color(0x28FF6B2C)
-        ReportResolutionStatus.PENDING -> ext.amber to ext.amberContainer
+        ReportResolutionStatus.ESCALATED, ReportResolutionStatus.ACTION_REQUIRED -> ext.amber to ext.amberContainer
+        ReportResolutionStatus.IN_REVIEW -> ext.indigo to ext.indigoContainer
         ReportResolutionStatus.OPEN -> MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.primaryContainer
     }
     StatusPill(status.label.uppercase(), fg, bg)
-}
-
-@Composable
-fun EditedBadgePill(modifier: Modifier = Modifier) {
-    val ext = ComplianceTheme.extended
-    val fg = MaterialTheme.colorScheme.onSurfaceVariant
-    val bg = if (ext.isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.06f)
-    Surface(
-        modifier = modifier,
-        color = bg,
-        shape = RoundedCornerShape(50.dp),
-        border = BorderStroke(0.7.dp, fg.copy(alpha = 0.25f))
-    ) {
-        Text(
-            text = "Edited",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                fontStyle = FontStyle.Italic
-            ),
-            color = fg,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-        )
-    }
 }
 
 @Composable
@@ -653,7 +626,7 @@ fun SupabaseConnectionDialog(
 ) {
     var url by remember(current.url) { mutableStateOf(current.url) }
     var key by remember(current.anonKey) { mutableStateOf(current.anonKey) }
-    var apiBase by remember(current.apiBaseUrl) { mutableStateOf(current.apiBaseUrl) }
+    var webUrl by remember(current.webAppUrl) { mutableStateOf(current.webAppUrl) }
 
     val ext = ComplianceTheme.extended
     AlertDialog(
@@ -664,13 +637,13 @@ fun SupabaseConnectionDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("Directorate Backend", fontWeight = FontWeight.Bold)
+                Text("Compliance Cloud Backend", fontWeight = FontWeight.Bold)
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Connect this app to your JCBest Supabase project and shared Web Storage API backend URL (zero B2 secrets stored on device).",
+                    "Connect this app to your JCBest Directorate Supabase database and optional Web/Backblaze B2 host URL.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -695,25 +668,20 @@ fun SupabaseConnectionDialog(
                     modifier = Modifier.fillMaxWidth().testTag("supabase_key_input")
                 )
                 OutlinedTextField(
-                    value = apiBase,
-                    onValueChange = { apiBase = it },
-                    label = { Text("Web Storage API Base URL (API_BASE_URL)") },
-                    placeholder = { Text("https://your-web-app.vercel.app") },
+                    value = webUrl,
+                    onValueChange = { webUrl = it },
+                    label = { Text("Web App Host URL (Optional for B2 Proxy)") },
+                    placeholder = { Text("https://your-compliance-web.vercel.app") },
                     singleLine = true,
                     colors = glassFieldColors(),
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("api_base_url_input")
-                )
-                Text(
-                    "Scheme (https://) and trailing routes are normalized automatically. Required for uploading photos, videos, and audio to Backblaze B2.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    modifier = Modifier.fillMaxWidth().testTag("web_app_url_input")
                 )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(url, key, apiBase) },
+                onClick = { onSave(url, key, webUrl) },
                 enabled = url.isNotBlank() && key.isNotBlank(),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("save_supabase_config_button")

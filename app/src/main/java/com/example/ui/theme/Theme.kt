@@ -10,7 +10,6 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -83,7 +82,6 @@ val LightAlabaster = CompliancePalette(
 
 val LocalCompliancePalette = staticCompositionLocalOf { DarkObsidian }
 val LocalComplianceColors = LocalCompliancePalette
-val LocalBottomFooterClearance = compositionLocalOf { 132.dp }
 
 @Immutable
 data class ExtendedColors(
@@ -140,14 +138,6 @@ val AppShapes = Shapes(
     extraLarge = RoundedCornerShape(30.dp)
 )
 
-fun accentPrimaryColor(palette: AccentPalette, isDark: Boolean): Color = when (palette) {
-    AccentPalette.SOLAR -> if (isDark) TangerineDark else TangerineLight
-    AccentPalette.SAPPHIRE -> if (isDark) SapphirePrimaryDark else SapphirePrimaryLight
-    AccentPalette.ROSE -> if (isDark) RoseAccentDark else RoseAccentLight
-    AccentPalette.AMETHYST -> if (isDark) AmethystAccentDark else AmethystAccentLight
-    AccentPalette.TITANIUM -> if (isDark) TitaniumAccentDark else TitaniumAccentLight
-}
-
 @Composable
 fun JCBestTheme(
     themePreference: ThemePreference = ThemePreference.DARK,
@@ -160,32 +150,31 @@ fun JCBestTheme(
         ThemePreference.SYSTEM -> isSystemInDarkTheme()
     }
 
-    val resolvedPrimary = accentPrimaryColor(accentPalette, isDark)
     val (primary, onPrimary, primaryContainer, onPrimaryContainer, glowTint) = when (accentPalette) {
         AccentPalette.SOLAR -> if (isDark) {
-            listOf(resolvedPrimary, Color.White, SolarContainerDark, Color(0xFFFFB08E), resolvedPrimary)
+            listOf(TangerineDark, Color.White, SolarContainerDark, Color(0xFFFFB08E), TangerineDark)
         } else {
-            listOf(resolvedPrimary, Color.White, SolarContainerLight, Color(0xFF7C2D12), resolvedPrimary)
+            listOf(TangerineLight, Color.White, SolarContainerLight, Color(0xFF7C2D12), TangerineLight)
         }
         AccentPalette.SAPPHIRE -> if (isDark) {
-            listOf(resolvedPrimary, Color(0xFF0A0C10), SapphireContainerDark, Color(0xFFDBEAFE), resolvedPrimary)
+            listOf(SapphirePrimaryDark, Color(0xFF0A0C10), SapphireContainerDark, Color(0xFFDBEAFE), SapphirePrimaryDark)
         } else {
-            listOf(resolvedPrimary, Color.White, SapphireContainerLight, Color(0xFF1E3A8A), resolvedPrimary)
+            listOf(SapphirePrimaryLight, Color.White, SapphireContainerLight, Color(0xFF1E3A8A), SapphirePrimaryLight)
         }
         AccentPalette.ROSE -> if (isDark) {
-            listOf(resolvedPrimary, Color(0xFF0A0C10), RoseContainerDark, Color(0xFFFFE4E6), resolvedPrimary)
+            listOf(RoseAccentDark, Color(0xFF0A0C10), RoseContainerDark, Color(0xFFFFE4E6), RoseAccentDark)
         } else {
-            listOf(resolvedPrimary, Color.White, RoseContainerLight, Color(0xFF881337), resolvedPrimary)
+            listOf(RoseAccentLight, Color.White, RoseContainerLight, Color(0xFF881337), RoseAccentLight)
         }
         AccentPalette.AMETHYST -> if (isDark) {
-            listOf(resolvedPrimary, Color(0xFF0A0C10), AmethystContainerDark, Color(0xFFEDE9FE), resolvedPrimary)
+            listOf(AmethystAccentDark, Color(0xFF0A0C10), AmethystContainerDark, Color(0xFFEDE9FE), AmethystAccentDark)
         } else {
-            listOf(resolvedPrimary, Color.White, AmethystContainerLight, Color(0xFF4C1D95), resolvedPrimary)
+            listOf(AmethystAccentLight, Color.White, AmethystContainerLight, Color(0xFF4C1D95), AmethystAccentLight)
         }
         AccentPalette.TITANIUM -> if (isDark) {
-            listOf(resolvedPrimary, Color(0xFF0A0C10), TitaniumContainerDark, Color(0xFFF1F5F9), resolvedPrimary)
+            listOf(TitaniumAccentDark, Color(0xFF0A0C10), TitaniumContainerDark, Color(0xFFF1F5F9), TitaniumAccentDark)
         } else {
-            listOf(resolvedPrimary, Color.White, TitaniumContainerLight, Color(0xFF0F172A), Color(0xFF64748B))
+            listOf(TitaniumAccentLight, Color.White, TitaniumContainerLight, Color(0xFF0F172A), Color(0xFF64748B))
         }
     }.let { Tuple5(it[0], it[1], it[2], it[3], it[4]) }
 

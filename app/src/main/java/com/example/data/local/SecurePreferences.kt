@@ -39,18 +39,20 @@ data class AppPreferencesState(
     val biometricsUserEmail: String = "",
     val lastActiveMillis: Long = 0L,
     val isManuallyLocked: Boolean = false,
-    val customChecks: List<ComplianceCheck> = emptyList(),
-    val rememberedEmail: String = "",
-    val rememberedDisplayName: String = "",
-    val rememberedAvatarUri: String = ""
+    val customChecks: List<ComplianceCheck> = emptyList()
 )
 
 class SecurePreferences(private val context: Context) {
 
+    companion object {
+        const val DEFAULT_PROJECT_SUPABASE_URL = "https://fprxrgddvzjvfwvhmfee.supabase.co"
+        const val DEFAULT_PROJECT_PUBLISHABLE_KEY = "sb_publishable_C_9-6ttg6OwOiKdSz5mi0w_4XgRLBqw"
+    }
+
     private object Keys {
         val SUPABASE_URL = stringPreferencesKey("supabase_url")
         val SUPABASE_ANON_KEY = stringPreferencesKey("supabase_anon_key")
-        val API_BASE_URL = stringPreferencesKey("api_base_url")
+        val WEB_APP_URL = stringPreferencesKey("web_app_url")
         val DEVICE_ID = stringPreferencesKey("device_id")
 
         val ACCESS_TOKEN = stringPreferencesKey("access_token")
@@ -63,10 +65,7 @@ class SecurePreferences(private val context: Context) {
         val USER_STATUS = stringPreferencesKey("user_status")
         val USER_VERIFIED = booleanPreferencesKey("user_verified")
         val USER_OWNER = booleanPreferencesKey("user_owner")
-
-        val REMEMBERED_EMAIL = stringPreferencesKey("remembered_email")
-        val REMEMBERED_DISPLAY_NAME = stringPreferencesKey("remembered_display_name")
-        val REMEMBERED_AVATAR_URI = stringPreferencesKey("remembered_avatar_uri")
+        val USER_AVATAR_URL = stringPreferencesKey("user_avatar_url")
 
         val THEME_PREF = stringPreferencesKey("theme_pref")
         val ACCENT_PALETTE = stringPreferencesKey("accent_palette")
@@ -81,84 +80,34 @@ class SecurePreferences(private val context: Context) {
         val LAST_ACTIVE_MILLIS = longPreferencesKey("last_active_millis")
         val MANUALLY_LOCKED = booleanPreferencesKey("manually_locked")
         val CUSTOM_CHECKS_JSON = stringPreferencesKey("custom_checks_json")
-        val LAST_REPORT_DATE_PREFIX = "last_report_date_"
-        val FIRST_ACTIVITY_DATE_PREFIX = "first_activity_date_"
     }
-
-    private val vault = EncryptedAuthStore(context)
-
-    fun isAppLockedSync(): Boolean = vault.isAppLockedSync()
-
-    fun setAppLockedSync(locked: Boolean) = vault.setAppLockedSync(locked)
-
-    fun saveBiometricCredential(email: String, password: String) = vault.saveBiometricCredential(email, password)
-
-    fun hasBiometricCredentialFor(email: String): Boolean = vault.hasBiometricCredentialFor(email)
-
-    fun decryptBiometricCredential(email: String): String? = vault.decryptBiometricCredential(email)
-
-    fun clearBiometricCredential() = vault.clearBiometricCredential()
-
-    private fun isValidNonPlaceholder(value: String): Boolean {
-        val v = value.trim()
-        return v.isNotBlank() &&
-            !v.contains("your-project-id", ignoreCase = true) &&
-            !v.contains("your_key_here", ignoreCase = true) &&
-            !v.contains("your-anon", ignoreCase = true) &&
-            !v.contains("your-web-backend", ignoreCase = true) &&
-            !v.contains("example.com", ignoreCase = true) &&
-            !v.contains("placeholder", ignoreCase = true)
-    }
-
-    private fun firstValid(vararg candidates: String): String =
-        candidates.firstOrNull { isValidNonPlaceholder(it) }?.trim()?.trim('"', '\'').orEmpty()
 
     val state: Flow<AppPreferencesState> = context.dataStore.data.map { prefs ->
-        val envUrl = (System.getenv("SUPABASE_URL") ?: System.getenv("VITE_SUPABASE_URL")).orEmpty()
-        val envKey = (System.getenv("SUPABASE_PUBLISHABLE_KEY")
-            ?: System.getenv("VITE_SUPABASE_PUBLISHABLE_KEY")
-            ?: System.getenv("SUPABASE_ANON_KEY")
-            ?: System.getenv("SUPABASE_KEY")).orEmpty()
-        val envApiBase = (System.getenv("API_BASE_URL")
-            ?: System.getenv("EXPO_PUBLIC_API_BASE_URL")
-            ?: System.getenv("VITE_API_BASE_URL")
-            ?: System.getenv("NEXT_PUBLIC_API_BASE_URL")
-            ?: System.getenv("WEB_APP_URL")).orEmpty()
+        val buildUrl = readBuildConfig("VITE_SUPABASE_URL")
+            .takeIf { SupabaseConfig.isRealUrl(it) }
+            ?: readBuildConfig("SUPABASE_URL").takeIf { SupabaseConfig.isRealUrl(it) }
+            ?: DEFAULT_PROJECT_SUPABASE_URL
 
-        val buildUrl = firstValid(
-            readBuildConfig("CI_SUPABASE_URL"),
-            readBuildConfig("VITE_SUPABASE_URL"),
-            readBuildConfig("SUPABASE_URL"),
-            envUrl
-        )
-        val buildKey = firstValid(
-            readBuildConfig("CI_SUPABASE_KEY"),
-            readBuildConfig("VITE_SUPABASE_PUBLISHABLE_KEY"),
-            readBuildConfig("SUPABASE_PUBLISHABLE_KEY"),
-            readBuildConfig("SUPABASE_ANON_KEY"),
-            envKey
-        )
-        val buildApiBase = firstValid(
-            readBuildConfig("CI_API_BASE_URL"),
-            readBuildConfig("API_BASE_URL"),
-            readBuildConfig("EXPO_PUBLIC_API_BASE_URL"),
-            readBuildConfig("VITE_API_BASE_URL"),
-            readBuildConfig("NEXT_PUBLIC_API_BASE_URL"),
-            readBuildConfig("WEB_APP_URL"),
-            envApiBase
-        )
+        val buildKey = readBuildConfig("VITE_SUPABASE_PUBLISHABLE_KEY")
+            .takeIf { SupabaseConfig.isRealKey(it) }
+            ?: readBuildConfig("SUPABASE_PUBLISHABLE_KEY").takeIf { SupabaseConfig.isRealKey(it) }
+            ?: DEFAULT_PROJECT_PUBLISHABLE_KEY
 
-        val storedUrl = prefs[Keys.SUPABASE_URL].orEmpty()
-        val storedKey = prefs[Keys.SUPABASE_ANON_KEY].orEmpty()
-        val storedApiBase = prefs[Keys.API_BASE_URL].orEmpty()
-        val effectiveUrl = SupabaseConfig.normalizeOriginUrl(firstValid(storedUrl, buildUrl))
-        val effectiveKey = firstValid(storedKey, buildKey)
-        val effectiveApiBase = SupabaseConfig.normalizeOriginUrl(firstValid(storedApiBase, buildApiBase))
+        val buildWebUrl = readBuildConfig("WEB_APP_URL").trim()
+
+        val storedUrl = prefs[Keys.SUPABASE_URL].orEmpty().takeIf { SupabaseConfig.isRealUrl(it) }
+        val storedKey = prefs[Keys.SUPABASE_ANON_KEY].orEmpty().takeIf { SupabaseConfig.isRealKey(it) }
+        val storedWebUrl = prefs[Keys.WEB_APP_URL].orEmpty().trim()
+
+        val effectiveUrl = (storedUrl ?: buildUrl).trim().trimEnd('/')
+        val effectiveKey = (storedKey ?: buildKey).trim()
+        val effectiveWebUrl = storedWebUrl.ifBlank { buildWebUrl }.trim().trimEnd('/')
 
         val userId = prefs[Keys.USER_ID].orEmpty()
         val email = prefs[Keys.USER_EMAIL].orEmpty()
         val access = prefs[Keys.ACCESS_TOKEN].orEmpty()
         val refresh = prefs[Keys.REFRESH_TOKEN].orEmpty()
+        val cloudAvatar = prefs[Keys.USER_AVATAR_URL].orEmpty()
 
         val session = if (userId.isNotBlank() && access.isNotBlank()) {
             UserSession(
@@ -172,32 +121,36 @@ class SecurePreferences(private val context: Context) {
                 status = prefs[Keys.USER_STATUS] ?: "active",
                 isVerified = prefs[Keys.USER_VERIFIED] ?: true,
                 isOwner = prefs[Keys.USER_OWNER] ?: false,
-                avatarUrl = prefs[Keys.AVATAR_URI].orEmpty()
+                avatarUrl = cloudAvatar
             )
         } else null
 
         val setupKey = booleanPreferencesKey("${Keys.SETUP_COMPLETED_PREFIX}$userId")
         val policyKey = stringPreferencesKey("${Keys.LOCK_POLICY_PREFIX}$userId")
-        val persistedManualLock = (prefs[Keys.MANUALLY_LOCKED] ?: false) || vault.isAppLockedSync()
+        val localAvatar = prefs[Keys.AVATAR_URI].orEmpty()
+        val resolvedAvatar = when {
+            localAvatar.startsWith("http", ignoreCase = true) ||
+                localAvatar.startsWith("content://", ignoreCase = true) ||
+                localAvatar.startsWith("file://", ignoreCase = true) -> localAvatar
+            cloudAvatar.startsWith("http", ignoreCase = true) -> cloudAvatar
+            else -> ""
+        }
 
         AppPreferencesState(
-            supabaseConfig = SupabaseConfig(effectiveUrl, effectiveKey, effectiveApiBase),
+            supabaseConfig = SupabaseConfig(effectiveUrl, effectiveKey, effectiveWebUrl),
             session = session,
             themePreference = if (prefs[Keys.THEME_PREF].isNullOrBlank()) ThemePreference.DARK else ThemePreference.fromKey(prefs[Keys.THEME_PREF]),
             accentPalette = if (prefs[Keys.ACCENT_PALETTE].isNullOrBlank()) AccentPalette.SOLAR else AccentPalette.fromKey(prefs[Keys.ACCENT_PALETTE]),
             autoFillEnabled = prefs[Keys.AUTOFILL_ENABLED] ?: true,
-            avatarUri = prefs[Keys.AVATAR_URI].orEmpty(),
+            avatarUri = resolvedAvatar,
             customDisplayName = prefs[Keys.CUSTOM_DISPLAY_NAME].orEmpty(),
             deviceSetupCompleted = if (userId.isNotBlank()) (prefs[setupKey] ?: false) else false,
             lockPolicy = LockPolicy.fromKey(if (userId.isNotBlank()) prefs[policyKey] else null),
             biometricsEnabled = prefs[Keys.BIOMETRICS_ENABLED] ?: false,
             biometricsUserEmail = prefs[Keys.BIOMETRICS_EMAIL].orEmpty(),
             lastActiveMillis = prefs[Keys.LAST_ACTIVE_MILLIS] ?: 0L,
-            isManuallyLocked = persistedManualLock,
-            customChecks = parseCustomChecks(prefs[Keys.CUSTOM_CHECKS_JSON].orEmpty()),
-            rememberedEmail = prefs[Keys.REMEMBERED_EMAIL] ?: prefs[Keys.USER_EMAIL].orEmpty(),
-            rememberedDisplayName = prefs[Keys.REMEMBERED_DISPLAY_NAME] ?: prefs[Keys.DISPLAY_NAME].orEmpty(),
-            rememberedAvatarUri = prefs[Keys.REMEMBERED_AVATAR_URI] ?: prefs[Keys.AVATAR_URI].orEmpty()
+            isManuallyLocked = prefs[Keys.MANUALLY_LOCKED] ?: false,
+            customChecks = parseCustomChecks(prefs[Keys.CUSTOM_CHECKS_JSON].orEmpty())
         )
     }
 
@@ -209,28 +162,23 @@ class SecurePreferences(private val context: Context) {
         return created
     }
 
-    suspend fun saveSupabaseConfig(url: String, anonKey: String, apiBaseUrl: String = "") {
+    suspend fun saveSupabaseConfig(url: String, anonKey: String, webAppUrl: String? = null) {
         context.dataStore.edit {
-            val cleanUrl = SupabaseConfig.normalizeOriginUrl(url).ifBlank { url.trim().trimEnd('/') }
-            it[Keys.SUPABASE_URL] = cleanUrl
-            it[Keys.SUPABASE_ANON_KEY] = anonKey.trim().trim('"', '\'')
-            val cleanApiBase = SupabaseConfig.normalizeOriginUrl(apiBaseUrl)
-            if (isValidNonPlaceholder(cleanApiBase)) {
-                it[Keys.API_BASE_URL] = cleanApiBase
-            } else if (apiBaseUrl.isBlank()) {
-                it.remove(Keys.API_BASE_URL)
+            it[Keys.SUPABASE_URL] = url.trim().trimEnd('/')
+            it[Keys.SUPABASE_ANON_KEY] = anonKey.trim()
+            if (webAppUrl != null) {
+                it[Keys.WEB_APP_URL] = webAppUrl.trim().trimEnd('/')
             }
         }
     }
 
-    suspend fun saveSession(session: UserSession) {
-        vault.setAppLockedSync(false)
-        val current = context.dataStore.data.first()
-        val prevRemembered = current[Keys.REMEMBERED_EMAIL].orEmpty()
-        val switchedAccount = prevRemembered.isNotBlank() && !prevRemembered.equals(session.email, ignoreCase = true)
-        if (switchedAccount) {
-            vault.clearBiometricCredential()
+    suspend fun saveWebAppUrl(webAppUrl: String) {
+        context.dataStore.edit {
+            it[Keys.WEB_APP_URL] = webAppUrl.trim().trimEnd('/')
         }
+    }
+
+    suspend fun saveSession(session: UserSession) {
         context.dataStore.edit {
             it[Keys.USER_ID] = session.userId
             it[Keys.USER_EMAIL] = session.email
@@ -242,35 +190,15 @@ class SecurePreferences(private val context: Context) {
             it[Keys.USER_STATUS] = session.status
             it[Keys.USER_VERIFIED] = session.isVerified
             it[Keys.USER_OWNER] = session.isOwner
+            if (session.avatarUrl.isNotBlank()) {
+                it[Keys.USER_AVATAR_URL] = session.avatarUrl
+            }
             it[Keys.LAST_ACTIVE_MILLIS] = System.currentTimeMillis()
             it[Keys.MANUALLY_LOCKED] = false
-
-            if (switchedAccount) {
-                // Another account signed in: wipe previous user's remembered profile & biometrics and require setup for the new user
-                it[Keys.BIOMETRICS_ENABLED] = false
-                it.remove(Keys.BIOMETRICS_EMAIL)
-                it.remove(Keys.CUSTOM_DISPLAY_NAME)
-                it.remove(Keys.AVATAR_URI)
-                it.remove(Keys.REMEMBERED_AVATAR_URI)
-                it[booleanPreferencesKey("${Keys.SETUP_COMPLETED_PREFIX}${session.userId}")] = false
-            }
-
-            // Persist remembered profile & avatar across sign-out for the current device account
-            if (session.email.isNotBlank()) it[Keys.REMEMBERED_EMAIL] = session.email
-            if (session.displayName.isNotBlank()) it[Keys.REMEMBERED_DISPLAY_NAME] = session.displayName
-            val cleanAvatar = session.avatarUrl.trim()
-            if (cleanAvatar.isNotBlank()) {
-                it[Keys.AVATAR_URI] = cleanAvatar
-                it[Keys.REMEMBERED_AVATAR_URI] = cleanAvatar
-            } else {
-                it.remove(Keys.AVATAR_URI)
-                it.remove(Keys.REMEMBERED_AVATAR_URI)
-            }
         }
     }
 
     suspend fun clearSession() {
-        vault.setAppLockedSync(false)
         context.dataStore.edit {
             it.remove(Keys.ACCESS_TOKEN)
             it.remove(Keys.REFRESH_TOKEN)
@@ -282,21 +210,8 @@ class SecurePreferences(private val context: Context) {
             it.remove(Keys.USER_STATUS)
             it.remove(Keys.USER_VERIFIED)
             it.remove(Keys.USER_OWNER)
+            it.remove(Keys.USER_AVATAR_URL)
             it[Keys.MANUALLY_LOCKED] = false
-            // Remembered email, display name, avatar, and biometric credentials remain until another account signs in or user taps Switch
-        }
-    }
-
-    suspend fun clearRememberedAccount() {
-        vault.clearBiometricCredential()
-        context.dataStore.edit {
-            it.remove(Keys.REMEMBERED_EMAIL)
-            it.remove(Keys.REMEMBERED_DISPLAY_NAME)
-            it.remove(Keys.REMEMBERED_AVATAR_URI)
-            it.remove(Keys.AVATAR_URI)
-            it.remove(Keys.CUSTOM_DISPLAY_NAME)
-            it[Keys.BIOMETRICS_ENABLED] = false
-            it.remove(Keys.BIOMETRICS_EMAIL)
         }
     }
 
@@ -314,18 +229,11 @@ class SecurePreferences(private val context: Context) {
 
     suspend fun saveProfileCustomization(displayName: String?, avatarUri: String?) {
         context.dataStore.edit {
-            if (displayName != null) {
-                it[Keys.CUSTOM_DISPLAY_NAME] = displayName.trim()
-                it[Keys.REMEMBERED_DISPLAY_NAME] = displayName.trim()
-            }
+            if (displayName != null) it[Keys.CUSTOM_DISPLAY_NAME] = displayName.trim()
             if (avatarUri != null) {
-                val cleanAvatar = avatarUri.trim()
-                if (cleanAvatar.isNotBlank()) {
-                    it[Keys.AVATAR_URI] = cleanAvatar
-                    it[Keys.REMEMBERED_AVATAR_URI] = cleanAvatar
-                } else {
-                    it.remove(Keys.AVATAR_URI)
-                    it.remove(Keys.REMEMBERED_AVATAR_URI)
+                it[Keys.AVATAR_URI] = avatarUri
+                if (avatarUri.startsWith("http") || avatarUri.startsWith("/api/") || avatarUri.startsWith("avatars/")) {
+                    it[Keys.USER_AVATAR_URL] = avatarUri
                 }
             }
         }
@@ -337,7 +245,6 @@ class SecurePreferences(private val context: Context) {
         biometricsEnabled: Boolean,
         biometricsEmail: String
     ) {
-        vault.setAppLockedSync(false)
         context.dataStore.edit {
             it[booleanPreferencesKey("${Keys.SETUP_COMPLETED_PREFIX}$userId")] = true
             it[stringPreferencesKey("${Keys.LOCK_POLICY_PREFIX}$userId")] = lockPolicy.key
@@ -357,9 +264,6 @@ class SecurePreferences(private val context: Context) {
     }
 
     suspend fun updateBiometrics(enabled: Boolean, userEmail: String) {
-        if (!enabled) {
-            vault.clearBiometricCredential()
-        }
         context.dataStore.edit {
             it[Keys.BIOMETRICS_ENABLED] = enabled
             if (enabled && userEmail.isNotBlank()) {
@@ -371,75 +275,19 @@ class SecurePreferences(private val context: Context) {
     }
 
     suspend fun touchLastActive() {
-        vault.setAppLockedSync(false)
         context.dataStore.edit {
             it[Keys.LAST_ACTIVE_MILLIS] = System.currentTimeMillis()
             it[Keys.MANUALLY_LOCKED] = false
         }
     }
 
-    suspend fun recordLastActiveTimestamp() {
-        context.dataStore.edit {
-            it[Keys.LAST_ACTIVE_MILLIS] = System.currentTimeMillis()
-        }
-    }
-
     suspend fun setManuallyLocked(locked: Boolean) {
-        vault.setAppLockedSync(locked)
         context.dataStore.edit { it[Keys.MANUALLY_LOCKED] = locked }
-    }
-
-    suspend fun saveLastSubmittedReportDate(userId: String, dateIso: String) {
-        if (userId.isBlank() || !dateIso.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) return
-        val key = stringPreferencesKey("${Keys.LAST_REPORT_DATE_PREFIX}$userId")
-        context.dataStore.edit { prefs ->
-            val current = prefs[key].orEmpty()
-            if (current.isBlank() || dateIso >= current) {
-                prefs[key] = dateIso
-            }
-        }
-    }
-
-    suspend fun syncReportActivityDates(userId: String, candidateDatesIso: Collection<String>, todayIso: String) {
-        if (userId.isBlank()) return
-        val lastKey = stringPreferencesKey("${Keys.LAST_REPORT_DATE_PREFIX}$userId")
-        val firstKey = stringPreferencesKey("${Keys.FIRST_ACTIVITY_DATE_PREFIX}$userId")
-        val maxCandidate = candidateDatesIso
-            .map { it.trim().take(10) }
-            .filter { it.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) }
-            .maxOrNull()
-        context.dataStore.edit { prefs ->
-            if (prefs[firstKey].isNullOrBlank()) {
-                prefs[firstKey] = todayIso
-            }
-            if (!maxCandidate.isNullOrBlank()) {
-                val existing = prefs[lastKey].orEmpty()
-                if (existing.isBlank() || maxCandidate >= existing) {
-                    prefs[lastKey] = maxCandidate
-                }
-            }
-        }
-    }
-
-    suspend fun getReportTrackingSnapshot(userId: String, todayIso: String): Pair<String?, String> {
-        if (userId.isBlank()) return null to todayIso
-        val lastKey = stringPreferencesKey("${Keys.LAST_REPORT_DATE_PREFIX}$userId")
-        val firstKey = stringPreferencesKey("${Keys.FIRST_ACTIVITY_DATE_PREFIX}$userId")
-        val prefs = context.dataStore.data.first()
-        val firstExisting = prefs[firstKey]
-        val resolvedFirst = if (!firstExisting.isNullOrBlank()) {
-            firstExisting
-        } else {
-            context.dataStore.edit { it[firstKey] = todayIso }
-            todayIso
-        }
-        val lastDate = prefs[lastKey]?.takeIf { it.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) }
-        return lastDate to resolvedFirst
     }
 
     suspend fun addCustomCheck(check: ComplianceCheck) {
         val current = state.first().customChecks.toMutableList()
-        if (current.none { it.id == check.id }) {
+        if (current.none { it.id == check.id || it.name.equals(check.name, ignoreCase = true) }) {
             current.add(check)
         }
         val arr = JSONArray()

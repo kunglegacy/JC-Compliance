@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -81,10 +82,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.DirectorateUser
 import com.example.data.model.UserRole
-import com.example.ui.components.AvatarFallbackMode
 import com.example.ui.components.GlassCircleIcon
 import com.example.ui.components.LivingAtmosphericBackground
-import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.StatusGlassChip
 import com.example.ui.components.complianceGlassCard
 import com.example.ui.components.glassFieldColors
@@ -93,14 +92,15 @@ import com.example.ui.theme.LocalCompliancePalette
 @Composable
 fun SystemUsersScreen(
     users: List<DirectorateUser>,
+    userSecretStatusMap: Map<String, Boolean> = emptyMap(),
     currentUserRole: UserRole,
     onUpdateRole: (DirectorateUser, UserRole) -> Unit,
     onToggleStatus: (DirectorateUser) -> Unit,
-    onUpdateName: (DirectorateUser, String) -> Unit,
+    onUpdateEmail: (DirectorateUser, String) -> Unit,
     onForceResetPassword: (DirectorateUser) -> Unit,
+    onResetSecretKey: ((DirectorateUser) -> Unit)? = null,
+    onDeleteUser: ((DirectorateUser) -> Unit)? = null,
     onProvisionUser: (email: String, password: String, name: String, staffNo: String, role: UserRole, () -> Unit) -> Unit,
-    onResolveSignedUrl: (suspend (String) -> Result<String>)? = null,
-    onGetMediaHeaders: ((String) -> Map<String, String>)? = null,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -110,7 +110,9 @@ fun SystemUsersScreen(
 
     var search by remember { mutableStateOf("") }
     var roleFilter by remember { mutableStateOf("ALL") }
-    var editingNameUser by remember { mutableStateOf<DirectorateUser?>(null) }
+    var editingEmailUser by remember { mutableStateOf<DirectorateUser?>(null) }
+    var deletingUser by remember { mutableStateOf<DirectorateUser?>(null) }
+    var resettingSecretUser by remember { mutableStateOf<DirectorateUser?>(null) }
     var showProvisionDialog by remember { mutableStateOf(false) }
 
     val showSummaryStrip by remember {
@@ -177,7 +179,7 @@ fun SystemUsersScreen(
                     )
                 }
 
-                if (currentUserRole.isAdminOrAbove) {
+                if (currentUserRole.isSuperAdmin) {
                     Row(
                         modifier = Modifier
                             .height(42.dp)
@@ -361,13 +363,18 @@ fun SystemUsersScreen(
                     items(filtered, key = { it.userId }) { user ->
                         DirectorateUserGlassCard(
                             user = user,
+                            hasSecretKey = userSecretStatusMap[user.userId] == true,
                             currentUserRole = currentUserRole,
-                            onResolveSignedUrl = onResolveSignedUrl,
-                            onGetMediaHeaders = onGetMediaHeaders,
                             onUpdateRole = { role -> onUpdateRole(user, role) },
-                            onEditName = { editingNameUser = user },
+                            onEditEmail = { editingEmailUser = user },
                             onResetPassword = { onForceResetPassword(user) },
-                            onToggleStatus = { onToggleStatus(user) }
+                            onResetSecretKey = if (onResetSecretKey != null && currentUserRole.isAdminOrAbove && !user.isOwner) {
+                                { resettingSecretUser = user }
+                            } else null,
+                            onToggleStatus = { onToggleStatus(user) },
+                            onDeleteUser = if (onDeleteUser != null && currentUserRole.isSuperAdmin && !user.isOwner) {
+                                { deletingUser = user }
+                            } else null
                         )
                     }
                 }
@@ -375,53 +382,121 @@ fun SystemUsersScreen(
         }
     }
 
-    // Update Officer Name Dialog
-    editingNameUser?.let { target ->
-        var newName by remember(target.userId) { mutableStateOf(target.displayName) }
-        val cleanName = newName.trim()
+    // Reset Secret Key Confirmation Dialog
+    resettingSecretUser?.let { target ->
         AlertDialog(
-            onDismissRequest = { editingNameUser = null },
+            onDismissRequest = { resettingSecretUser = null },
+            containerColor = if (p.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
+            titleContentColor = p.textPrimary,
+            textContentColor = p.textSecondary,
+            title = { Text("Reset Secret Key?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "Clear ${target.displayName}'s secret question and answer across Compliance & Appraisal? They will need to set a new Secret Key.",
+                    fontSize = 13.sp,
+                    color = p.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = p.tangerine, contentColor = Color.White),
+                    shape = RoundedCornerShape(12.dp),
+                    onClick = {
+                        onResetSecretKey?.invoke(target)
+                        resettingSecretUser = null
+                    }
+                ) {
+                    Text("Reset Secret Key", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { resettingSecretUser = null }) {
+                    Text("Cancel", color = p.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Delete Officer Confirmation Dialog
+    deletingUser?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingUser = null },
+            containerColor = if (p.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
+            titleContentColor = p.textPrimary,
+            textContentColor = p.textSecondary,
+            title = { Text("Delete Officer Account?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "Permanently remove ${target.displayName} (${target.email}) from Directorate access?",
+                    fontSize = 13.sp,
+                    color = p.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = p.rose, contentColor = Color.White),
+                    shape = RoundedCornerShape(12.dp),
+                    onClick = {
+                        onDeleteUser?.invoke(target)
+                        deletingUser = null
+                    }
+                ) {
+                    Text("Delete", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingUser = null }) {
+                    Text("Cancel", color = p.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Update Email Dialog
+    editingEmailUser?.let { target ->
+        var newEmail by remember(target.userId) { mutableStateOf(target.email) }
+        val emailValid = newEmail.trim().contains("@") && newEmail.trim().contains(".")
+        AlertDialog(
+            onDismissRequest = { editingEmailUser = null },
             containerColor = if (p.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
             titleContentColor = p.textPrimary,
             textContentColor = p.textSecondary,
             title = {
-                Text("Update Officer Name", fontWeight = FontWeight.Bold)
+                Text("Update Officer Email", fontWeight = FontWeight.Bold)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Updating display name for ${target.email}.",
+                        text = "Updating login email for ${target.displayName}.",
                         fontSize = 13.sp,
                         color = p.textSecondary
                     )
                     OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        label = { Text("Officer Full Name") },
+                        value = newEmail,
+                        onValueChange = { newEmail = it },
+                        label = { Text("Institutional Email") },
                         singleLine = true,
                         colors = glassFieldColors(),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("edit_user_name_input")
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = cleanName.isNotBlank() && cleanName != target.displayName.trim(),
+                    enabled = emailValid && newEmail.trim() != target.email.trim(),
                     colors = ButtonDefaults.buttonColors(containerColor = p.tangerine, contentColor = Color.White),
                     shape = RoundedCornerShape(12.dp),
                     onClick = {
-                        onUpdateName(target, cleanName)
-                        editingNameUser = null
+                        onUpdateEmail(target, newEmail.trim())
+                        editingEmailUser = null
                     }
                 ) {
                     Text("Update", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { editingNameUser = null }) {
+                TextButton(onClick = { editingEmailUser = null }) {
                     Text("Cancel", color = p.textSecondary)
                 }
             }
@@ -434,7 +509,6 @@ fun SystemUsersScreen(
         var password by remember { mutableStateOf("12345678") }
         var passwordVisible by remember { mutableStateOf(false) }
         var name by remember { mutableStateOf("") }
-        var staffNo by remember { mutableStateOf("") }
         var role by remember { mutableStateOf(UserRole.STANDARD) }
 
         AlertDialog(
@@ -460,15 +534,6 @@ fun SystemUsersScreen(
                         value = email,
                         onValueChange = { email = it },
                         label = { Text("Institutional Email") },
-                        singleLine = true,
-                        colors = glassFieldColors(),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = staffNo,
-                        onValueChange = { staffNo = it },
-                        label = { Text("Staff Number") },
                         singleLine = true,
                         colors = glassFieldColors(),
                         shape = RoundedCornerShape(14.dp),
@@ -506,12 +571,7 @@ fun SystemUsersScreen(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val assignableRoles = if (currentUserRole.isSuperAdmin) {
-                            UserRole.entries
-                        } else {
-                            listOf(UserRole.STANDARD, UserRole.ADMIN)
-                        }
-                        assignableRoles.forEach { r ->
+                        UserRole.entries.forEach { r ->
                             val isSelected = role == r
                             Box(
                                 modifier = Modifier
@@ -538,7 +598,7 @@ fun SystemUsersScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = p.tangerine, contentColor = Color.White),
                     shape = RoundedCornerShape(12.dp),
                     onClick = {
-                        onProvisionUser(email.trim(), password, name.trim(), staffNo.trim(), role) {
+                        onProvisionUser(email.trim(), password, name.trim(), "", role) {
                             showProvisionDialog = false
                         }
                     }
@@ -652,28 +712,35 @@ private fun GlassDirectorySearchBar(
 @Composable
 private fun DirectorateUserGlassCard(
     user: DirectorateUser,
+    hasSecretKey: Boolean = false,
     currentUserRole: UserRole,
-    onResolveSignedUrl: (suspend (String) -> Result<String>)?,
-    onGetMediaHeaders: ((String) -> Map<String, String>)?,
     onUpdateRole: (UserRole) -> Unit,
-    onEditName: () -> Unit,
+    onEditEmail: () -> Unit,
     onResetPassword: () -> Unit,
-    onToggleStatus: () -> Unit
+    onResetSecretKey: (() -> Unit)? = null,
+    onToggleStatus: () -> Unit,
+    onDeleteUser: (() -> Unit)? = null
 ) {
     val p = LocalCompliancePalette.current
     var showRoleMenu by remember { mutableStateOf(false) }
 
-    val isSuspended = !user.isVerified || user.status.equals("suspended", true) || user.status.equals("inactive", true)
+    val isSuspended = user.status.equals("suspended", true) || user.status.equals("inactive", true)
     val canEditRole = !user.isOwner && currentUserRole.isSuperAdmin
-    val canManageUser = !user.isOwner && (
-        currentUserRole.isSuperAdmin ||
-            (currentUserRole.isAdminOrAbove && !user.role.isSuperAdmin)
-        )
+    val canManageUser = !user.isOwner && currentUserRole.isAdminOrAbove
 
     val roleAccent = when {
         user.isOwner || user.role.isSuperAdmin -> p.tangerine
         user.role.isAdminOrAbove -> p.emerald
         else -> p.textSecondary
+    }
+    val initials = remember(user.displayName) {
+        user.displayName
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+            .ifBlank { "U" }
     }
 
     Column(
@@ -683,22 +750,27 @@ private fun DirectorateUserGlassCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Tier 1: Read-only Officer Avatar + Identity + Status Chip
+        // Tier 1: Monogram Avatar + Identity + Status Chip
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            ProfileAvatar(
-                avatarUrl = user.avatarUrl,
-                displayName = user.displayName,
-                size = 46.dp,
-                borderColor = roleAccent.copy(alpha = 0.55f),
-                accentColor = if (roleAccent == p.textSecondary) p.textPrimary else roleAccent,
-                fallbackMode = AvatarFallbackMode.INITIALS,
-                onResolveSignedUrl = onResolveSignedUrl,
-                getAuthHeaders = onGetMediaHeaders
-            )
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(roleAccent.copy(alpha = if (p.isDark) 0.20f else 0.14f))
+                    .border(1.dp, roleAccent.copy(alpha = 0.50f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initials,
+                    color = if (roleAccent == p.textSecondary) p.textPrimary else roleAccent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -740,6 +812,13 @@ private fun DirectorateUserGlassCard(
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (hasSecretKey) "Secret Key: Configured" else "Secret Key: Not Set",
+                    color = if (hasSecretKey) p.emerald else p.tangerine,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
 
@@ -821,20 +900,19 @@ private fun DirectorateUserGlassCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Edit Name
+                    // Edit Email
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
                             .background(p.trackFill)
                             .border(1.dp, p.borderBottom, CircleShape)
-                            .clickable(onClick = onEditName)
-                            .testTag("edit_user_name_${user.userId}"),
+                            .clickable(onClick = onEditEmail),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Edit Name",
+                            contentDescription = "Edit Email",
                             tint = p.textPrimary,
                             modifier = Modifier.size(16.dp)
                         )
@@ -856,6 +934,26 @@ private fun DirectorateUserGlassCard(
                             tint = p.tangerine,
                             modifier = Modifier.size(16.dp)
                         )
+                    }
+
+                    // Reset Secret Key
+                    if (onResetSecretKey != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(p.emerald.copy(alpha = 0.14f))
+                                .border(1.dp, p.emerald.copy(alpha = 0.32f), CircleShape)
+                                .clickable(onClick = onResetSecretKey),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Reset Secret Key",
+                                tint = p.emerald,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
 
                     // Activate / Suspend Pill
@@ -884,6 +982,25 @@ private fun DirectorateUserGlassCard(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
+                    }
+
+                    if (onDeleteUser != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(p.rose.copy(alpha = 0.14f))
+                                .border(1.dp, p.rose.copy(alpha = 0.35f), CircleShape)
+                                .clickable(onClick = onDeleteUser),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete User",
+                                tint = p.rose,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }

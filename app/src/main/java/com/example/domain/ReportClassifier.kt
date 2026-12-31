@@ -1,24 +1,20 @@
 package com.example.domain
 
-import com.example.data.model.AnalysisSummary
-import com.example.data.model.CategoryBreakdown
 import com.example.data.model.ComplianceDivision
 import com.example.data.model.ComplianceReport
-import com.example.data.model.DivisionSummary
 import com.example.data.model.OfficerMetric
 import com.example.data.model.OfficerSortOption
 import com.example.data.model.ReportResolutionStatus
 import com.example.data.model.ReportScope
-import com.example.data.model.SectionBreakdown
 import com.example.data.model.SeverityLevel
 import com.example.data.model.StaffAggregateMetric
 import com.example.data.model.StaffMember
-import kotlin.math.round
 
-object AnalysisEngine {
-
-    private val primaryStudentHeadcount = 135
-    private val secondaryStudentHeadcount = 165
+/**
+ * Authoritative report division, scope, staff severity, and officer submission classifier.
+ * Contains strictly core reporting/classification logic (no Analysis page services).
+ */
+object ReportClassifier {
 
     fun resolveDivision(report: ComplianceReport, staff: StaffMember? = null): ComplianceDivision {
         ComplianceDivision.fromAny(report.division)?.let { return it }
@@ -96,17 +92,11 @@ object AnalysisEngine {
         staffMap: Map<String, StaffMember>
     ): Boolean {
         if (scope == ReportScope.ALL) return true
-        val staff = findStaff(report, staffMap)
         val resolved = getRecordScope(report, staffMap)
         if (resolved == scope.key) return true
         if (scope == ReportScope.HOSTEL_KITCHEN && (resolved == "Hostel/Kitchen" || resolved == "Hostel / Kitchen")) return true
         if (scope == ReportScope.ACADEMIC) {
-            return resolveDivision(report, staff) == ComplianceDivision.ACADEMIC ||
-                resolved in listOf("Nursery", "Junior Primary", "Senior Primary", "Junior Secondary", "Senior Secondary", "Academic", "Mentorship")
-        }
-        if (scope == ReportScope.OPERATIONS) {
-            return resolveDivision(report, staff) == ComplianceDivision.OPERATIONS ||
-                resolved in listOf("Maintenance", "Security", "Transport", "Minders", "Hostel/Kitchen", "Hostel / Kitchen")
+            return resolved in listOf("Nursery", "Junior Primary", "Senior Primary", "Junior Secondary", "Senior Secondary", "Academic")
         }
         return false
     }
@@ -138,7 +128,7 @@ object AnalysisEngine {
         return map
     }
 
-    private fun findStaff(r: ComplianceReport, staffMap: Map<String, StaffMember>): StaffMember? {
+    fun findStaff(r: ComplianceReport, staffMap: Map<String, StaffMember>): StaffMember? {
         r.staffId?.lowercase()?.let { staffMap[it] }?.let { return it }
         r.staffCode?.lowercase()?.let { staffMap["code:$it"] }?.let { return it }
         r.staffName?.lowercase()?.let { staffMap["name:$it"] }?.let { return it }
@@ -149,26 +139,60 @@ object AnalysisEngine {
         reports: List<ComplianceReport>,
         staffRoster: List<StaffMember>
     ): List<StaffAggregateMetric> {
-        val nonCdsReports = reports.filter { resolveDivision(it) != ComplianceDivision.CDS && !it.staffName.isNullOrBlank() }
-        val grouped = nonCdsReports.groupBy { r ->
-            val key = r.staffId?.takeIf { it.isNotBlank() }
-                ?: r.staffCode?.takeIf { it.isNotBlank() }?.lowercase()
-                ?: r.staffName.orEmpty().trim().lowercase()
-            key
+        val expandedEntries = mutableListOf<Pair<String, Pair<StaffMember?, ComplianceReport>>>()
+
+        reports.forEach { r ->
+            if (resolveDivision(r) == ComplianceDivision.CDS) return@forEach
+
+            if (r.isGroupReport && r.groupMembers.isNotEmpty()) {
+                r.groupMembers.forEach { gm ->
+                    val matched = staffRoster.firstOrNull {
+                        (gm.staffId.isNotBlank() && it.id == gm.staffId) ||
+                            (gm.staffCode.isNotBlank() && it.staffCode.equals(gm.staffCode, true)) ||
+                            it.name.equals(gm.staffName, true)
+                    }
+                    val key = matched?.id?.takeIf { it.isNotBlank() }
+                        ?: gm.staffId.takeIf { it.isNotBlank() }
+                        ?: gm.staffCode.takeIf { it.isNotBlank() }?.lowercase()
+                        ?: gm.staffName.trim().lowercase()
+                    if (key.isNotBlank()) {
+                        expandedEntries.add(
+                            key to (
+                                matched to r.copy(
+                                    staffId = matched?.id ?: gm.staffId.ifBlank { null },
+                                    staffName = matched?.name ?: gm.staffName,
+                                    staffCode = matched?.staffCode ?: gm.staffCode
+                                )
+                            )
+                        )
+                    }
+                }
+            } else if (!r.staffName.isNullOrBlank()) {
+                val matched = staffRoster.firstOrNull {
+                    it.id == r.staffId ||
+                        (r.staffCode != null && it.staffCode.equals(r.staffCode, true)) ||
+                        (r.staffName != null && it.name.equals(r.staffName, true))
+                }
+                val key = r.staffId?.takeIf { it.isNotBlank() }
+                    ?: r.staffCode?.takeIf { it.isNotBlank() }?.lowercase()
+                    ?: r.staffName.orEmpty().trim().lowercase()
+                if (key.isNotBlank()) {
+                    expandedEntries.add(key to (matched to r))
+                }
+            }
         }
 
-        return grouped.map { (key, list) ->
+        val grouped = expandedEntries.groupBy({ it.first }, { it.second })
+
+        return grouped.map { (key, pairs) ->
+            val matchedRoster = pairs.firstNotNullOfOrNull { it.first }
+            val list = pairs.map { it.second }.distinctBy { it.id }
             val first = list.first()
-            val matchedRoster = staffRoster.firstOrNull {
-                it.id == first.staffId ||
-                    (first.staffCode != null && it.staffCode.equals(first.staffCode, true)) ||
-                    (first.staffName != null && it.name.equals(first.staffName, true))
-            }
             val count = list.size
             val seen = list.count { it.isSeen }
             StaffAggregateMetric(
                 staffKey = key,
-                staffId = first.staffId ?: matchedRoster?.id,
+                staffId = matchedRoster?.id ?: first.staffId,
                 staffName = matchedRoster?.name ?: first.staffName ?: "Staff Member",
                 staffCode = matchedRoster?.staffCode ?: first.staffCode.orEmpty(),
                 department = matchedRoster?.department ?: first.department ?: first.division,
@@ -207,8 +231,7 @@ object AnalysisEngine {
                 totalReports = items.size,
                 seenCount = seen,
                 unseenCount = items.count { !it.isSeen },
-                rejectedCount = rejected,
-                reports = items.sortedByDescending { it.incidentDate }
+                rejectedCount = rejected
             )
         }.filter { m ->
             if (q.isBlank()) true
@@ -220,90 +243,5 @@ object AnalysisEngine {
             OfficerSortOption.MOST_UNSEEN -> list.sortedByDescending { it.unseenCount }
             OfficerSortOption.MOST_REJECTED -> list.sortedByDescending { it.rejectedCount }
         }
-    }
-
-    fun calculateAnalysisSummary(
-        reports: List<ComplianceReport>,
-        staffRoster: List<StaffMember>,
-        term: String,
-        startDate: String,
-        endDate: String
-    ): AnalysisSummary {
-        val filtered = filterReports(reports, term, startDate, endDate)
-        val staffMap = buildStaffLookup(staffRoster)
-
-        val seenCount = filtered.count { it.isSeen }
-        val resolvedCount = filtered.count { it.status == ReportResolutionStatus.ACCEPTED }
-        val activeCount = filtered.size - resolvedCount
-
-        val divisions = ComplianceDivision.entries.map { div ->
-            val items = filtered.filter { resolveDivision(it, findStaff(it, staffMap)) == div }
-            DivisionSummary(
-                division = div,
-                totalReports = items.size,
-                seenCount = items.count { it.isSeen },
-                unseenCount = items.count { !it.isSeen }
-            )
-        }
-
-        val acadReports = filtered.filter { resolveDivision(it, findStaff(it, staffMap)) == ComplianceDivision.ACADEMIC }
-        val sectionNames = listOf("Nursery", "Junior Primary", "Senior Primary", "Junior Secondary", "Senior Secondary")
-        val sections = sectionNames.map { sec ->
-            val count = acadReports.count { resolveAcademicSection(it, findStaff(it, staffMap)) == sec }
-            val headcount = when (sec) {
-                "Nursery", "Junior Primary", "Senior Primary" -> 50
-                else -> 65
-            }
-            val ratio = round((count.toFloat() / headcount.toFloat()) * 100f) / 100f
-            SectionBreakdown(sec, count, headcount, ratio)
-        }
-
-        val discReports = filtered.filter { resolveDivision(it, findStaff(it, staffMap)) == ComplianceDivision.DISCIPLINE }
-        var discPrimary = 0
-        var discSecondary = 0
-        discReports.forEach { r ->
-            val sec = resolveAcademicSection(r, findStaff(r, staffMap))
-            if (sec.contains("Primary") || sec == "Nursery") discPrimary++ else discSecondary++
-        }
-
-        val catMap = filtered.groupBy { it.complianceCheck.ifBlank { it.category } }
-            .map { (cat, list) -> CategoryBreakdown(cat, list.size) }
-            .sortedByDescending { it.count }
-            .take(8)
-
-        val activeStaff = staffRoster.filter { it.isActive }
-        val sevCounts = mutableMapOf(
-            SeverityLevel.NONE to 0,
-            SeverityLevel.LOW to 0,
-            SeverityLevel.MEDIUM to 0,
-            SeverityLevel.HIGH to 0,
-            SeverityLevel.CRITICAL to 0
-        )
-        val nonCds = filtered.filter { resolveDivision(it, findStaff(it, staffMap)) != ComplianceDivision.CDS }
-        activeStaff.forEach { person ->
-            val c = nonCds.count { r ->
-                (person.id.isNotBlank() && r.staffId == person.id) ||
-                    (person.staffCode.isNotBlank() && r.staffCode.equals(person.staffCode, true)) ||
-                    (r.staffName.equals(person.name, true))
-            }
-            val sev = SeverityLevel.fromCount(c)
-            sevCounts[sev] = (sevCounts[sev] ?: 0) + 1
-        }
-
-        return AnalysisSummary(
-            totalExceptions = filtered.size,
-            activeCases = activeCount,
-            resolvedCases = resolvedCount,
-            seenCount = seenCount,
-            unseenCount = filtered.size - seenCount,
-            divisionBreakdown = divisions,
-            sectionBreakdowns = sections,
-            disciplinePrimaryCount = discPrimary,
-            disciplinePrimaryRatio = round((discPrimary.toFloat() / primaryStudentHeadcount) * 1000f) / 1000f,
-            disciplineSecondaryCount = discSecondary,
-            disciplineSecondaryRatio = round((discSecondary.toFloat() / secondaryStudentHeadcount) * 1000f) / 1000f,
-            categoryBreakdowns = catMap,
-            staffSeverityCounts = sevCounts
-        )
     }
 }

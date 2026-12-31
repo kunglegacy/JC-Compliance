@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import java.io.File
 
 @Composable
 fun EvidenceViewerDialog(
@@ -14,11 +13,7 @@ fun EvidenceViewerDialog(
     inspectorName: String = "Compliance Officer",
     items: List<EvidencePreviewItem>? = null,
     initialIndex: Int = 0,
-    showModerationControls: Boolean = true,
     onResolveSignedUrl: suspend (String) -> Result<String>,
-    onResolveCachedFile: (suspend (String) -> Result<File>)? = null,
-    onResolveHeaders: (String) -> Map<String, String> = { emptyMap() },
-    onDownloadEvidence: ((EvidencePreviewItem) -> Unit)? = null,
     onVerdict: ((EvidencePreviewItem, EvidenceVerdict, String?) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -48,11 +43,7 @@ fun EvidenceViewerDialog(
         EvidencePreviewerScreen(
             items = previewItems,
             initialIndex = initialIndex,
-            showModerationControls = showModerationControls,
             onResolveSignedUrl = onResolveSignedUrl,
-            onResolveCachedFile = onResolveCachedFile,
-            onResolveHeaders = onResolveHeaders,
-            onDownloadEvidence = onDownloadEvidence,
             onVerdict = onVerdict,
             onBack = onDismiss
         )

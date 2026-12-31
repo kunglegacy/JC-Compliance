@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,9 +40,14 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -73,16 +78,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ComplianceReport
-import com.example.data.model.ReportResolutionStatus
 import com.example.data.model.ReportScope
 import com.example.data.model.StaffMember
-import com.example.domain.AnalysisEngine
+import com.example.domain.ReportClassifier
 import com.example.ui.components.LivingAtmosphericBackground
 import com.example.ui.components.SeverityBadge
 import com.example.ui.components.StatusGlassChip
 import com.example.ui.components.complianceGlassCard
 import com.example.ui.screens.dashboard.RecentReportCard
-import com.example.ui.theme.LocalBottomFooterClearance
 import com.example.ui.theme.LocalCompliancePalette
 import java.util.Calendar
 import java.util.Locale
@@ -94,37 +97,104 @@ fun ReportsScreen(
     selectedTerm: String,
     initialScope: ReportScope = ReportScope.ALL,
     onSelectTerm: (String) -> Unit,
-    onGenerateReport: suspend (ReportScope, String, String, String, String) -> Result<String>,
+    onExportPdf: (ReportScope, String) -> Unit,
+    onExportDocx: ((ReportScope, String) -> Unit)? = null,
     onSelectReport: (ComplianceReport) -> Unit
 ) {
     val context = LocalContext.current
     val p = LocalCompliancePalette.current
 
-    var selectedScope by remember(initialScope) { mutableStateOf(initialScope) }
-    var viewMode by remember { mutableIntStateOf(0) } // 0 = By Exception, 1 = By Staff
+    var selectedDivision by remember(initialScope) {
+        mutableStateOf(
+            when (initialScope) {
+                ReportScope.ALL -> "ALL"
+                ReportScope.ACADEMIC,
+                ReportScope.NURSERY,
+                ReportScope.JUNIOR_PRIMARY,
+                ReportScope.SENIOR_PRIMARY,
+                ReportScope.JUNIOR_SECONDARY,
+                ReportScope.SENIOR_SECONDARY,
+                ReportScope.MENTORSHIP -> "Academic"
+                ReportScope.MAINTENANCE,
+                ReportScope.SECURITY,
+                ReportScope.TRANSPORT,
+                ReportScope.MINDERS,
+                ReportScope.HOSTEL_KITCHEN -> "Operation"
+                ReportScope.CDS -> "CDS"
+                ReportScope.DISCIPLINE -> "Discipline"
+            }
+        )
+    }
+    var selectedSubDivision by remember(initialScope) {
+        mutableStateOf(
+            when (initialScope) {
+                ReportScope.NURSERY -> "Nursery"
+                ReportScope.JUNIOR_PRIMARY -> "Junior Primary"
+                ReportScope.SENIOR_PRIMARY -> "Senior Primary"
+                ReportScope.JUNIOR_SECONDARY -> "Junior Secondary"
+                ReportScope.SENIOR_SECONDARY -> "Senior Secondary"
+                else -> "ALL"
+            }
+        )
+    }
+    val effectiveScope = remember(selectedDivision, selectedSubDivision) {
+        when (selectedDivision) {
+            "Academic" -> when (selectedSubDivision) {
+                "Nursery" -> ReportScope.NURSERY
+                "Junior Primary" -> ReportScope.JUNIOR_PRIMARY
+                "Senior Primary" -> ReportScope.SENIOR_PRIMARY
+                "Junior Secondary" -> ReportScope.JUNIOR_SECONDARY
+                "Senior Secondary" -> ReportScope.SENIOR_SECONDARY
+                else -> ReportScope.ACADEMIC
+            }
+            "Operation" -> ReportScope.MAINTENANCE
+            "CDS" -> ReportScope.CDS
+            "Discipline" -> ReportScope.DISCIPLINE
+            else -> ReportScope.ALL
+        }
+    }
+
+    var viewMode by remember { mutableIntStateOf(0) } // 0 = By Exception (default recent exceptions), 1 = By Staff
     var search by remember { mutableStateOf("") }
     var seenFilter by remember { mutableStateOf("ALL") }
-    var selectedDateFilter by remember { mutableStateOf<String?>(null) }
+    var fromDate by remember { mutableStateOf("") }
+    var toDate by remember { mutableStateOf("") }
+    var showDateRangeDialog by remember { mutableStateOf(false) }
 
-    // Dynamic collapsible filter drawer state (Search + Divisions + Seen/Unseen)
+    // Dynamic collapsible filter drawer state (Search + Term + Division + Sub-Division + Seen/Unseen)
     var filtersExpanded by remember { mutableStateOf(true) }
     var scrollDragDelta by remember { mutableFloatStateOf(0f) }
 
     val listState = rememberLazyListState()
-    val staffMap = remember(staffList) { AnalysisEngine.buildStaffLookup(staffList) }
+    val staffMap = remember(staffList) { ReportClassifier.buildStaffLookup(staffList) }
 
-    val filteredReports = remember(reports, selectedTerm, selectedScope, search, seenFilter, selectedDateFilter, staffMap) {
+    val filteredReports = remember(reports, selectedTerm, selectedDivision, selectedSubDivision, search, seenFilter, fromDate, toDate, staffMap) {
         val q = search.trim().lowercase()
-        val dateNeedle = selectedDateFilter?.trim().orEmpty()
-        AnalysisEngine.filterReports(reports, term = selectedTerm)
+        val fDate = fromDate.trim()
+        val tDate = toDate.trim()
+        ReportClassifier.filterReports(reports, term = selectedTerm, startDate = fDate, endDate = tDate)
             .filter { r ->
-                if (!AnalysisEngine.recordMatchesScope(r, selectedScope, staffMap)) return@filter false
-                when (seenFilter) {
-                    "ALL" -> Unit
-                    "UNSEEN" -> if (r.isSeen) return@filter false
-                    else -> if (!r.status.key.equals(seenFilter, ignoreCase = true)) return@filter false
+                val resolvedDiv = ReportClassifier.resolveDivision(r, ReportClassifier.findStaff(r, staffMap))
+                when (selectedDivision) {
+                    "Academic" -> {
+                        if (resolvedDiv != com.example.data.model.ComplianceDivision.ACADEMIC) return@filter false
+                        if (selectedSubDivision != "ALL") {
+                            val sec = ReportClassifier.resolveAcademicSection(r, ReportClassifier.findStaff(r, staffMap))
+                            if (!sec.equals(selectedSubDivision, ignoreCase = true)) return@filter false
+                        }
+                    }
+                    "Operation" -> {
+                        if (resolvedDiv != com.example.data.model.ComplianceDivision.OPERATIONS) return@filter false
+                    }
+                    "CDS" -> {
+                        if (resolvedDiv != com.example.data.model.ComplianceDivision.CDS) return@filter false
+                    }
+                    "Discipline" -> {
+                        if (resolvedDiv != com.example.data.model.ComplianceDivision.DISCIPLINE) return@filter false
+                    }
                 }
-                if (dateNeedle.isNotBlank() && !r.incidentDate.startsWith(dateNeedle)) return@filter false
+                if (seenFilter == "SEEN" && !r.isSeen) return@filter false
+                if (seenFilter == "UNSEEN" && r.isSeen) return@filter false
                 if (q.isNotBlank()) {
                     val hay = "${r.staffName.orEmpty()} ${r.staffCode.orEmpty()} ${r.complianceCheck} ${r.exceptionText} ${r.className.orEmpty()} ${r.reporterName}".lowercase()
                     if (!hay.contains(q)) return@filter false
@@ -134,15 +204,17 @@ fun ReportsScreen(
     }
 
     val staffAggregates = remember(filteredReports, staffList) {
-        AnalysisEngine.calculateStaffAggregates(filteredReports, staffList)
+        ReportClassifier.calculateStaffAggregates(filteredReports, staffList)
     }
 
-    val activeFilterCount = remember(search, selectedScope, seenFilter, selectedDateFilter) {
+    val hasDateRange = fromDate.isNotBlank() || toDate.isNotBlank()
+    val activeFilterCount = remember(search, selectedDivision, selectedSubDivision, seenFilter, fromDate, toDate) {
         var count = 0
         if (search.isNotBlank()) count++
-        if (selectedScope != ReportScope.ALL) count++
+        if (selectedDivision != "ALL") count++
+        if (selectedDivision == "Academic" && selectedSubDivision != "ALL") count++
         if (seenFilter != "ALL") count++
-        if (!selectedDateFilter.isNullOrBlank()) count++
+        if (fromDate.isNotBlank() || toDate.isNotBlank()) count++
         count
     }
 
@@ -170,12 +242,18 @@ fun ReportsScreen(
         }
     }
 
-    fun openSystemDateFilter() {
+    fun openSystemDatePicker(initialIso: String, onPicked: (String) -> Unit) {
         val cal = Calendar.getInstance()
+        val parts = initialIso.split("-")
+        if (parts.size == 3) {
+            parts[0].toIntOrNull()?.let { cal.set(Calendar.YEAR, it) }
+            parts[1].toIntOrNull()?.let { cal.set(Calendar.MONTH, (it - 1).coerceIn(0, 11)) }
+            parts[2].toIntOrNull()?.let { cal.set(Calendar.DAY_OF_MONTH, it.coerceIn(1, 31)) }
+        }
         DatePickerDialog(
             context,
             { _, year, month, day ->
-                selectedDateFilter = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day)
+                onPicked(String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day))
             },
             cal.get(Calendar.YEAR),
             cal.get(Calendar.MONTH),
@@ -188,7 +266,6 @@ fun ReportsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .displayCutoutPadding()
                 .nestedScroll(dynamicFilterScrollConnection)
         ) {
             // 1. Always-Visible Compact Top Header + Mode Switch
@@ -220,6 +297,63 @@ fun ReportsScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (onExportDocx != null) {
+                            Row(
+                                modifier = Modifier
+                                    .height(42.dp)
+                                    .clip(CircleShape)
+                                    .background(p.trackFill)
+                                    .border(1.dp, p.borderTop, CircleShape)
+                                    .clickable { onExportDocx(effectiveScope, selectedTerm) }
+                                    .padding(horizontal = 13.dp)
+                                    .testTag("export_reports_docx_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Description,
+                                    contentDescription = null,
+                                    tint = p.tangerine,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "DOCX",
+                                    color = p.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .height(42.dp)
+                                .shadow(12.dp, CircleShape, spotColor = p.tangerine.copy(alpha = 0.42f))
+                                .clip(CircleShape)
+                                .background(Brush.horizontalGradient(listOf(p.tangerine, p.tangerineEnd)))
+                                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                .clickable { onExportPdf(effectiveScope, selectedTerm) }
+                                .padding(horizontal = 15.dp)
+                                .testTag("export_reports_pdf_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PictureAsPdf,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "PDF",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
 
@@ -286,7 +420,7 @@ fun ReportsScreen(
                         ReportsGlassSearchBar(
                             value = search,
                             onValueChange = { search = it },
-                            placeholder = "Search teacher, class, check...",
+                            placeholder = "Search teacher, class, category...",
                             modifier = Modifier.weight(1f)
                         )
                         Box(
@@ -294,112 +428,125 @@ fun ReportsScreen(
                                 .size(44.dp)
                                 .clip(RoundedCornerShape(15.dp))
                                 .background(
-                                    if (selectedDateFilter != null) p.tangerine.copy(alpha = 0.20f)
+                                    if (hasDateRange) p.tangerine.copy(alpha = 0.20f)
                                     else p.trackFill
                                 )
                                 .border(
                                     width = 1.dp,
-                                    color = if (selectedDateFilter != null) p.tangerine else p.borderBottom,
+                                    color = if (hasDateRange) p.tangerine else p.borderBottom,
                                     shape = RoundedCornerShape(15.dp)
                                 )
-                                .clickable {
-                                    if (selectedDateFilter != null) selectedDateFilter = null
-                                    else openSystemDateFilter()
-                                },
+                                .clickable { showDateRangeDialog = true },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (selectedDateFilter != null) Icons.Rounded.Close else Icons.Rounded.CalendarMonth,
-                                contentDescription = "Filter by date",
-                                tint = if (selectedDateFilter != null) p.tangerine else p.textPrimary,
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = "Filter by date range",
+                                tint = if (hasDateRange) p.tangerine else p.textPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
-                    // 1. Term Selector Pills
+                    // Active Date Range Indicator
+                    if (hasDateRange) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Range: ${fromDate.ifBlank { "Start" }} → ${toDate.ifBlank { "Today" }}",
+                                color = p.tangerine,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Clear",
+                                color = p.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { fromDate = ""; toDate = "" }
+                            )
+                        }
+                    }
+
+                    // 1. Term Selector (First, Second, Third Term ONLY — no All Terms)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("First Term", "Second Term", "Third Term", "ALL").forEach { term ->
+                        listOf("First Term", "Second Term", "Third Term").forEach { term ->
                             GlassFilterChip(
-                                label = if (term == "ALL") "All Terms" else term,
+                                label = term,
                                 selected = selectedTerm == term,
                                 onClick = { onSelectTerm(term) }
                             )
                         }
                     }
 
-                    // 2. Top-Level Division Pills (All Divisions, Academic, Operation, Discipline, CDS)
-                    val activeDivision = remember(selectedScope) { divisionKeyForScope(selectedScope) }
-                    val divisionSubScopes = remember(activeDivision) { subScopesForDivision(activeDivision) }
-
+                    // 2. Division Selector (Database divisions: Academic, Operation, CDS, Discipline)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        REPORTS_DIVISION_OPTIONS.forEach { div ->
+                        listOf(
+                            "ALL" to "All Divisions",
+                            "Academic" to "Academic",
+                            "Operation" to "Operation",
+                            "CDS" to "CDS",
+                            "Discipline" to "Discipline"
+                        ).forEach { (key, label) ->
                             GlassFilterChip(
-                                label = div.label,
-                                selected = activeDivision == div.key,
+                                label = label,
+                                selected = selectedDivision == key,
                                 activeColor = p.emerald,
                                 onClick = {
-                                    selectedScope = div.defaultScope
+                                    selectedDivision = key
+                                    if (key != "Academic") selectedSubDivision = "ALL"
                                 }
                             )
                         }
                     }
 
-                    // 3. Dynamic Sub-Division Pills (shown only when Academic or Operation is selected)
-                    AnimatedVisibility(
-                        visible = divisionSubScopes.isNotEmpty(),
-                        enter = fadeIn() + expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-                        exit = fadeOut() + shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
-                    ) {
+                    // 3. Sub-Division Selector (ONLY shown when Academic is selected!)
+                    if (selectedDivision == "Academic") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            divisionSubScopes.forEach { subScope ->
+                            listOf(
+                                "ALL" to "All Levels",
+                                "Nursery" to "Nursery",
+                                "Junior Primary" to "Junior Primary",
+                                "Senior Primary" to "Senior Primary",
+                                "Junior Secondary" to "Junior Secondary",
+                                "Senior Secondary" to "Senior Secondary"
+                            ).forEach { (key, label) ->
                                 GlassFilterChip(
-                                    label = subScope.label,
-                                    selected = selectedScope == subScope,
+                                    label = label,
+                                    selected = selectedSubDivision == key,
                                     activeColor = p.tangerine,
-                                    onClick = { selectedScope = subScope }
+                                    onClick = { selectedSubDivision = key }
                                 )
                             }
                         }
                     }
 
-                    // 4. Seen / Unseen / Resolution Status + Swipe-Up Collapse Handle
+                    // 4. Seen / Not Seen + Swipe-Up Collapse Handle
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val statusFilterOptions = listOf(
-                                "ALL" to "All",
-                                "UNSEEN" to "Unseen",
-                                ReportResolutionStatus.OPEN.key to ReportResolutionStatus.OPEN.label,
-                                ReportResolutionStatus.PENDING.key to ReportResolutionStatus.PENDING.label,
-                                ReportResolutionStatus.ACTION_REQUIRED.key to ReportResolutionStatus.ACTION_REQUIRED.label,
-                                ReportResolutionStatus.ACCEPTED.key to ReportResolutionStatus.ACCEPTED.label,
-                                ReportResolutionStatus.REJECTED.key to ReportResolutionStatus.REJECTED.label
-                            )
-                            statusFilterOptions.forEach { (k, lbl) ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("ALL" to "All", "UNSEEN" to "Unseen", "SEEN" to "Seen").forEach { (k, lbl) ->
                                 GlassFilterChip(
                                     label = lbl,
                                     selected = seenFilter == k,
@@ -475,17 +622,12 @@ fun ReportsScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         val summaryText = buildString {
-                            append(if (selectedTerm == "ALL") "All Terms" else selectedTerm)
+                            append(selectedTerm)
                             append(" • ")
-                            append(scopeBreadcrumbLabel(selectedScope))
-                            if (seenFilter != "ALL") {
-                                val niceLabel = when (seenFilter) {
-                                    "UNSEEN" -> "Unseen"
-                                    else -> ReportResolutionStatus.fromKey(seenFilter).label
-                                }
-                                append(" • $niceLabel")
-                            }
-                            if (!selectedDateFilter.isNullOrBlank()) append(" • $selectedDateFilter")
+                            append(if (selectedDivision == "ALL") "All Divisions" else selectedDivision)
+                            if (selectedDivision == "Academic" && selectedSubDivision != "ALL") append(" • $selectedSubDivision")
+                            if (seenFilter != "ALL") append(" • ${seenFilter.lowercase().replaceFirstChar { it.uppercase() }}")
+                            if (hasDateRange) append(" • ${fromDate.ifBlank { "..." }}–${toDate.ifBlank { "..." }}")
                         }
                         Text(
                             text = summaryText,
@@ -531,19 +673,9 @@ fun ReportsScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = LocalBottomFooterClearance.current),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item(key = "download_reports_card") {
-                    DownloadReportsCard(
-                        reports = reports,
-                        staffList = staffList,
-                        selectedTerm = selectedTerm,
-                        initialScope = selectedScope,
-                        onGenerateReport = onGenerateReport
-                    )
-                }
-
                 if (viewMode == 0) {
                     if (filteredReports.isEmpty()) {
                         item {
@@ -553,9 +685,11 @@ fun ReportsScreen(
                                 showReset = activeFilterCount > 0,
                                 onReset = {
                                     search = ""
-                                    selectedScope = ReportScope.ALL
+                                    selectedDivision = "ALL"
+                                    selectedSubDivision = "ALL"
                                     seenFilter = "ALL"
-                                    selectedDateFilter = null
+                                    fromDate = ""
+                                    toDate = ""
                                 }
                             )
                         }
@@ -563,7 +697,7 @@ fun ReportsScreen(
                         items(filteredReports, key = { it.id }) { report ->
                             RecentReportCard(
                                 report = report,
-                                resolvedDivision = AnalysisEngine.resolveDivision(report, staffMap[report.staffId?.lowercase()]),
+                                resolvedDivision = ReportClassifier.resolveDivision(report, staffMap[report.staffId?.lowercase()]),
                                 onClick = { onSelectReport(report) }
                             )
                         }
@@ -572,14 +706,16 @@ fun ReportsScreen(
                     if (staffAggregates.isEmpty()) {
                         item {
                             ReportsEmptyGlassCard(
-                                title = "No Staff Cited",
+                                title = "No Staff Reported",
                                 subtitle = "No staff exceptions recorded under the current filter.",
                                 showReset = activeFilterCount > 0,
                                 onReset = {
                                     search = ""
-                                    selectedScope = ReportScope.ALL
+                                    selectedDivision = "ALL"
+                                    selectedSubDivision = "ALL"
                                     seenFilter = "ALL"
-                                    selectedDateFilter = null
+                                    fromDate = ""
+                                    toDate = ""
                                 }
                             )
                         }
@@ -647,7 +783,6 @@ fun ReportsScreen(
 
                                 HorizontalDivider(thickness = 0.8.dp, color = p.borderBottom)
 
-                                val pendingCount = item.reports.count { it.isPending }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -655,9 +790,6 @@ fun ReportsScreen(
                                 ) {
                                     StatusGlassChip(p.tangerine, "${item.exceptionCount} Total")
                                     StatusGlassChip(p.emerald, "${item.seenCount} Seen")
-                                    if (pendingCount > 0) {
-                                        StatusGlassChip(p.tangerine, "$pendingCount Pending")
-                                    }
                                     if (item.unseenCount > 0) {
                                         StatusGlassChip(p.rose, "${item.unseenCount} Unseen")
                                     }
@@ -680,81 +812,84 @@ fun ReportsScreen(
             }
         }
     }
-}
 
-private data class ReportsDivisionOption(
-    val key: String,
-    val label: String,
-    val defaultScope: ReportScope
-)
-
-private val REPORTS_DIVISION_OPTIONS = listOf(
-    ReportsDivisionOption("ALL", "All Divisions", ReportScope.ALL),
-    ReportsDivisionOption("ACADEMIC", "Academic", ReportScope.ACADEMIC),
-    ReportsDivisionOption("OPERATIONS", "Operation", ReportScope.OPERATIONS),
-    ReportsDivisionOption("DISCIPLINE", "Discipline", ReportScope.DISCIPLINE),
-    ReportsDivisionOption("CDS", "CDS", ReportScope.CDS)
-)
-
-private val ACADEMIC_SUB_SCOPES = listOf(
-    ReportScope.ACADEMIC,
-    ReportScope.NURSERY,
-    ReportScope.JUNIOR_PRIMARY,
-    ReportScope.SENIOR_PRIMARY,
-    ReportScope.JUNIOR_SECONDARY,
-    ReportScope.SENIOR_SECONDARY,
-    ReportScope.MENTORSHIP
-)
-
-private val OPERATION_SUB_SCOPES = listOf(
-    ReportScope.OPERATIONS,
-    ReportScope.MAINTENANCE,
-    ReportScope.TRANSPORT,
-    ReportScope.MINDERS,
-    ReportScope.SECURITY,
-    ReportScope.HOSTEL_KITCHEN
-)
-
-private fun divisionKeyForScope(scope: ReportScope): String = when (scope) {
-    ReportScope.ALL -> "ALL"
-    ReportScope.ACADEMIC,
-    ReportScope.NURSERY,
-    ReportScope.JUNIOR_PRIMARY,
-    ReportScope.SENIOR_PRIMARY,
-    ReportScope.JUNIOR_SECONDARY,
-    ReportScope.SENIOR_SECONDARY,
-    ReportScope.MENTORSHIP -> "ACADEMIC"
-    ReportScope.OPERATIONS,
-    ReportScope.MAINTENANCE,
-    ReportScope.TRANSPORT,
-    ReportScope.MINDERS,
-    ReportScope.SECURITY,
-    ReportScope.HOSTEL_KITCHEN -> "OPERATIONS"
-    ReportScope.DISCIPLINE -> "DISCIPLINE"
-    ReportScope.CDS -> "CDS"
-}
-
-private fun subScopesForDivision(divisionKey: String): List<ReportScope> = when (divisionKey) {
-    "ACADEMIC" -> ACADEMIC_SUB_SCOPES
-    "OPERATIONS" -> OPERATION_SUB_SCOPES
-    else -> emptyList()
-}
-
-private fun scopeBreadcrumbLabel(scope: ReportScope): String = when (scope) {
-    ReportScope.NURSERY,
-    ReportScope.JUNIOR_PRIMARY,
-    ReportScope.SENIOR_PRIMARY,
-    ReportScope.JUNIOR_SECONDARY,
-    ReportScope.SENIOR_SECONDARY,
-    ReportScope.MENTORSHIP -> "Academic • ${scope.label}"
-    ReportScope.MAINTENANCE,
-    ReportScope.TRANSPORT,
-    ReportScope.MINDERS,
-    ReportScope.SECURITY,
-    ReportScope.HOSTEL_KITCHEN -> "Operation • ${scope.label}"
-    ReportScope.ACADEMIC -> "Academic"
-    ReportScope.OPERATIONS -> "Operation"
-    else -> scope.label
+    if (showDateRangeDialog) {
+        var draftFrom by remember(fromDate) { mutableStateOf(fromDate) }
+        var draftTo by remember(toDate) { mutableStateOf(toDate) }
+        AlertDialog(
+            onDismissRequest = { showDateRangeDialog = false },
+            containerColor = if (p.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
+            titleContentColor = p.textPrimary,
+            textContentColor = p.textSecondary,
+            title = {
+                Text("Select Date Range", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Filter compliance reports between two dates.",
+                        fontSize = 13.sp,
+                        color = p.textSecondary
+                    )
+                    OutlinedButton(
+                        onClick = { openSystemDatePicker(draftFrom) { draftFrom = it } },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (draftFrom.isBlank()) "From Date: Select..." else "From: $draftFrom",
+                            color = p.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { openSystemDatePicker(draftTo.ifBlank { draftFrom }) { draftTo = it } },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (draftTo.isBlank()) "To Date: Select..." else "To: $draftTo",
+                            color = p.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = p.tangerine, contentColor = Color.White),
+                    shape = RoundedCornerShape(12.dp),
+                    onClick = {
+                        fromDate = draftFrom
+                        toDate = draftTo
+                        showDateRangeDialog = false
+                    }
+                ) {
+                    Text("Apply Range", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (draftFrom.isNotBlank() || draftTo.isNotBlank() || hasDateRange) {
+                        TextButton(onClick = {
+                            fromDate = ""
+                            toDate = ""
+                            showDateRangeDialog = false
+                        }) {
+                            Text("Clear", color = p.rose)
+                        }
+                    }
+                    TextButton(onClick = { showDateRangeDialog = false }) {
+                        Text("Cancel", color = p.textSecondary)
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable

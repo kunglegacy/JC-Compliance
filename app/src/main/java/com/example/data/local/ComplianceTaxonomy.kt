@@ -133,20 +133,6 @@ object ComplianceTaxonomy {
         "Hostel / Kitchen"
     )
 
-    val academicDepartments = listOf(
-        "All Departments",
-        "Languages",
-        "Life Sciences",
-        "Physical Sciences",
-        "Social Sciences"
-    )
-
-    val noneClassroom = Classroom(
-        id = "NONE",
-        name = "None",
-        section = "All Tiers"
-    )
-
     val academicClassTiers = listOf(
         "All Tiers",
         "Nursery & KG",
@@ -250,7 +236,21 @@ object ComplianceTaxonomy {
                 }
             }
         }
-        val extra = customChecks.filter { it.division == division }
-        return base + extra
+        val extra = customChecks.filter { chk ->
+            val idUpper = chk.id.trim().uppercase()
+            val catLower = chk.category.trim().lowercase()
+            when (division) {
+                ComplianceDivision.ACADEMIC ->
+                    chk.division == ComplianceDivision.ACADEMIC &&
+                        !idUpper.startsWith("DIS") &&
+                        catLower != "discipline"
+                ComplianceDivision.DISCIPLINE ->
+                    chk.division == ComplianceDivision.DISCIPLINE ||
+                        idUpper.startsWith("DIS") ||
+                        catLower == "discipline"
+                else -> chk.division == division
+            }
+        }
+        return (base + extra).distinctBy { it.name.trim().lowercase() }
     }
 }

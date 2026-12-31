@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,8 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -40,20 +41,19 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.model.SystemSettings
 import com.example.data.model.UserSession
 import com.example.ui.components.AtmosphericGlassBackground
-import com.example.ui.components.AvatarFallbackMode
 import com.example.ui.components.GlassCard
 import com.example.ui.components.MicroLabel
-import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.StatusPill
 import com.example.ui.components.VideoStyleChecklistRow
 import com.example.ui.theme.ComplianceTheme
-import com.example.ui.theme.LocalBottomFooterClearance
 
 @Composable
 fun AccountScreen(
@@ -61,11 +61,10 @@ fun AccountScreen(
     displayName: String,
     avatarUri: String,
     settings: SystemSettings,
-    onResolveSignedUrl: (suspend (String) -> Result<String>)? = null,
-    onGetMediaHeaders: ((String) -> Map<String, String>)? = null,
     onOpenSettings: () -> Unit,
     onOpenChangePassword: () -> Unit,
     onOpenAdminPanel: () -> Unit,
+    onOpenOfficerStats: (() -> Unit)? = null,
     onLockAppNow: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -77,9 +76,8 @@ fun AccountScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .displayCutoutPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = LocalBottomFooterClearance.current),
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
@@ -114,18 +112,33 @@ fun AccountScreen(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            ProfileAvatar(
-                                avatarUrl = avatarUri,
-                                displayName = resolvedName,
-                                size = 62.dp,
-                                borderColor = glowColor.copy(alpha = 0.7f),
-                                accentColor = glowColor,
-                                fallbackMode = AvatarFallbackMode.INITIALS,
-                                onResolveSignedUrl = onResolveSignedUrl,
-                                getAuthHeaders = onGetMediaHeaders,
-                                onClick = onOpenSettings,
-                                testTag = "account_hero_avatar"
-                            )
+                            if (avatarUri.isNotBlank()) {
+                                AsyncImage(
+                                    model = avatarUri,
+                                    contentDescription = "Profile Avatar",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(62.dp)
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, glowColor.copy(alpha = 0.7f), CircleShape)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(62.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                        .border(1.5.dp, glowColor.copy(alpha = 0.6f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Person,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                            }
                         }
 
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -183,7 +196,7 @@ fun AccountScreen(
                         testTag = "account_change_password_button"
                     )
 
-                    if (session.role.isAdminOrAbove) {
+                    if (session.role.isSuperAdmin) {
                         AccountNavGlassRow(
                             icon = Icons.Default.AdminPanelSettings,
                             title = "Admin Panel",
@@ -191,6 +204,15 @@ fun AccountScreen(
                             tint = ext.amber,
                             onClick = onOpenAdminPanel,
                             testTag = "account_admin_panel_button"
+                        )
+                    } else if (session.role.isAdminOrAbove && onOpenOfficerStats != null) {
+                        AccountNavGlassRow(
+                            icon = Icons.Default.Analytics,
+                            title = "Officer Stats",
+                            subtitle = "Submission volume, weekly metrics & directorate insights",
+                            tint = ext.amber,
+                            onClick = onOpenOfficerStats,
+                            testTag = "account_officer_stats_button"
                         )
                     }
 

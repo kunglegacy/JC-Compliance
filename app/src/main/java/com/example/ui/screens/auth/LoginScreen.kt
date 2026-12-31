@@ -1,15 +1,12 @@
 package com.example.ui.screens.auth
 
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,28 +20,24 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,28 +53,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.fragment.app.FragmentActivity
-import coil.compose.AsyncImage
-import com.example.data.model.SupabaseConfig
-import com.example.domain.BiometricHelper
 import com.example.ui.components.AtmosphericGlassBackground
-import com.example.ui.components.AvatarFallbackMode
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlowingPrimaryButton
 import com.example.ui.components.MicroLabel
-import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.SchoolCrestBadge
-import com.example.ui.components.SupabaseConnectionDialog
 import com.example.ui.components.glassFieldColors
+import com.example.data.model.ThemePreference
 import com.example.ui.theme.ComplianceTheme
 
 @Composable
@@ -91,21 +76,11 @@ fun LoginScreen(
     onClearError: () -> Unit,
     onSignIn: (String, String) -> Unit,
     onForgotPassword: (String) -> Unit,
-    supabaseConfig: SupabaseConfig = SupabaseConfig("", ""),
-    rememberedEmail: String = "",
-    rememberedDisplayName: String = "",
-    rememberedAvatarUri: String = "",
-    onSaveSupabaseConfig: (String, String, String) -> Unit = { _, _, _ -> },
-    activity: FragmentActivity? = null,
-    biometricsQuickLoginAvailable: Boolean = false,
-    onBiometricSignIn: (String) -> Unit = {},
-    onSwitchAccount: () -> Unit = {}
+    onSetTheme: ((ThemePreference) -> Unit)? = null
 ) {
-    var email by remember(rememberedEmail) { mutableStateOf(rememberedEmail) }
+    var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
-    var showConfigDialog by remember { mutableStateOf(false) }
-    var bioError by remember { mutableStateOf<String?>(null) }
 
     val ext = ComplianceTheme.extended
     val haloColor = MaterialTheme.colorScheme.primary
@@ -126,6 +101,44 @@ fun LoginScreen(
                 modifier = Modifier.widthIn(max = 460.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (onSetTheme != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Surface(
+                            onClick = {
+                                onSetTheme(
+                                    if (ext.isDark) ThemePreference.LIGHT else ThemePreference.DARK
+                                )
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, ext.cardBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (ext.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                    contentDescription = if (ext.isDark) "Switch to light mode" else "Switch to dark mode",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (ext.isDark) "Light" else "Dark",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ext.textPrimary
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+
                 // Glowing ambient crest halo emblem
                 Box(
                     modifier = Modifier
@@ -160,105 +173,7 @@ fun LoginScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (rememberedEmail.isNotBlank()) {
-                    Spacer(Modifier.height(14.dp))
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth().testTag("remembered_account_card"),
-                        cornerRadius = 22.dp,
-                        contentPadding = 12.dp
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            ProfileAvatar(
-                                avatarUrl = rememberedAvatarUri,
-                                displayName = rememberedDisplayName.ifBlank { rememberedEmail },
-                                size = 44.dp,
-                                fallbackMode = AvatarFallbackMode.INITIALS
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = rememberedDisplayName.ifBlank { "Saved Officer Session" },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = rememberedEmail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    bioError = null
-                                    onSwitchAccount()
-                                },
-                                modifier = Modifier.testTag("switch_remembered_account_button")
-                            ) {
-                                Text("Switch", fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-
-                // Prominent banner if backend is not configured yet
-                if (!supabaseConfig.isConfigured) {
-                    Surface(
-                        color = ext.amberContainer,
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, ext.amber.copy(alpha = 0.55f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 14.dp)
-                            .clickable { showConfigDialog = true }
-                            .testTag("backend_not_configured_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.WarningAmber,
-                                contentDescription = null,
-                                tint = ext.amber
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Institutional Data Not Configured",
-                                    fontWeight = FontWeight.Bold,
-                                    color = ext.amber,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    text = "Tap here to connect this APK to your Directorate Supabase project URL & key.",
-                                    color = ext.amber.copy(alpha = 0.9f),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                            Button(
-                                onClick = { showConfigDialog = true },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ext.amber,
-                                    contentColor = Color.Black
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Setup", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
+                Spacer(Modifier.height(22.dp))
 
                 // Single unified error banner (prevents duplicated banners)
                 AnimatedVisibility(visible = !authError.isNullOrBlank()) {
@@ -269,11 +184,6 @@ fun LoginScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 16.dp)
-                            .clickable {
-                                if (authError?.contains("configured", ignoreCase = true) == true) {
-                                    showConfigDialog = true
-                                }
-                            }
                             .testTag("login_error_banner")
                     ) {
                         Row(
@@ -286,22 +196,12 @@ fun LoginScreen(
                                 contentDescription = "Error",
                                 tint = ext.rose
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = authError.orEmpty(),
-                                    color = ext.rose,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                if (authError?.contains("configured", ignoreCase = true) == true) {
-                                    Text(
-                                        text = "Tap here to open Connection Settings",
-                                        color = ext.rose,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
+                            Text(
+                                text = authError.orEmpty(),
+                                color = ext.rose,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -311,31 +211,29 @@ fun LoginScreen(
                     cornerRadius = 28.dp,
                     contentPadding = 20.dp
                 ) {
-                    if (rememberedEmail.isBlank()) {
-                        OutlinedTextField(
-                            value = email,
-                            onValueChange = {
-                                email = it
-                                if (authError != null) onClearError()
-                            },
-                            label = { Text("Institutional Email") },
-                            trailingIcon = {
-                                Icon(Icons.Default.PersonOutline, contentDescription = null)
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Email,
-                                imeAction = ImeAction.Next
-                            ),
-                            colors = glassFieldColors(),
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("login_email_input")
-                        )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = {
+                            email = it
+                            if (authError != null) onClearError()
+                        },
+                        label = { Text("Institutional Email") },
+                        trailingIcon = {
+                            Icon(Icons.Default.PersonOutline, contentDescription = null)
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            imeAction = ImeAction.Next
+                        ),
+                        colors = glassFieldColors(),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("login_email_input")
+                    )
 
-                        Spacer(Modifier.height(14.dp))
-                    }
+                    Spacer(Modifier.height(14.dp))
 
                     OutlinedTextField(
                         value = password,
@@ -373,19 +271,6 @@ fun LoginScreen(
 
                     Spacer(Modifier.height(12.dp))
 
-                    val visibleError = bioError ?: authError
-                    AnimatedVisibility(visible = !visibleError.isNullOrBlank()) {
-                        if (visibleError == bioError && !bioError.isNullOrBlank()) {
-                            Text(
-                                text = bioError.orEmpty(),
-                                color = ext.rose,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(bottom = 10.dp)
-                            )
-                        }
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -399,11 +284,7 @@ fun LoginScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (biometricsQuickLoginAvailable && rememberedEmail.isNotBlank()) {
-                                "Biometric quick sign-in ready for this device."
-                            } else {
-                                "Biometric login can be enabled after signing in."
-                            },
+                            text = "Biometric login can be enabled after signing in.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -439,46 +320,6 @@ fun LoginScreen(
                         }
                     }
 
-                    if (biometricsQuickLoginAvailable && activity != null && rememberedEmail.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = {
-                                bioError = null
-                                BiometricHelper.authenticate(
-                                    activity = activity,
-                                    title = "Directorate Biometric Sign-In",
-                                    subtitle = "Sign in as ${rememberedDisplayName.ifBlank { rememberedEmail }}",
-                                    negativeButtonText = "Use Password",
-                                    onSuccess = { onBiometricSignIn(rememberedEmail) },
-                                    onError = { msg, needsEnroll, isCancelled ->
-                                        if (needsEnroll) BiometricHelper.openEnrollmentSettings(activity)
-                                        if (!isCancelled) bioError = msg
-                                    }
-                                )
-                            },
-                            enabled = !isLoading,
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, ext.emerald.copy(alpha = 0.55f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("biometric_quick_login_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Fingerprint,
-                                contentDescription = "Sign In with Biometrics",
-                                tint = ext.emerald,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Sign In with Biometrics",
-                                color = ext.emerald,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
                     Spacer(Modifier.height(8.dp))
 
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -496,16 +337,5 @@ fun LoginScreen(
                 }
             }
         }
-    }
-
-    if (showConfigDialog) {
-        SupabaseConnectionDialog(
-            current = supabaseConfig,
-            onDismiss = { showConfigDialog = false },
-            onSave = { url, key, apiBase ->
-                onSaveSupabaseConfig(url, key, apiBase)
-                showConfigDialog = false
-            }
-        )
     }
 }

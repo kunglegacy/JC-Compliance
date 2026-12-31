@@ -2,22 +2,18 @@ package com.example.domain
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
-import com.example.R
+import com.example.data.local.AcademicWeekEngine
 import com.example.data.model.ComplianceReport
 import com.example.data.model.ReportScope
-import com.example.data.model.StaffMember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -34,105 +30,25 @@ object PdfReportExporter {
         reports: List<ComplianceReport>,
         scope: ReportScope,
         term: String,
-        dateLabel: String,
-        staffRoster: List<StaffMember> = emptyList(),
-        startDate: String = "",
-        endDate: String = ""
-    ): Result<File> {
-        return exportAndShareWithResult(
-            context = context,
-            reports = reports,
-            scope = scope,
-            term = term,
-            dateLabel = dateLabel,
-            staffRoster = staffRoster,
-            startDate = startDate,
-            endDate = endDate
-        ).map { it.first }
-    }
-
-    suspend fun exportAndShareWithResult(
-        context: Context,
-        reports: List<ComplianceReport>,
-        scope: ReportScope,
-        term: String = "ALL",
-        dateLabel: String = "",
-        staffRoster: List<StaffMember> = emptyList(),
-        startDate: String = "",
-        endDate: String = ""
-    ): Result<Pair<File, PreparedExportDataset>> = withContext(Dispatchers.IO) {
-        var document: PdfDocument? = null
-        var crestBitmap: Bitmap? = null
+        dateLabel: String
+    ): Result<File> = withContext(Dispatchers.IO) {
         try {
-            val prepared = ReportExportData.prepareDataset(
-                scope = scope,
-                format = "PDF",
-                records = reports,
-                staffRoster = staffRoster,
-                startDate = startDate,
-                endDate = endDate,
-                term = term
-            )
-
-            val displayPeriod = when {
-                startDate.isNotBlank() || endDate.isNotBlank() -> prepared.periodDisplay
-                dateLabel.isNotBlank() -> dateLabel
-                else -> prepared.periodDisplay
-            }
-
-            crestBitmap = runCatching {
-                BitmapFactory.decodeResource(context.resources, R.drawable.ic_jcbest_crest)
-            }.getOrNull()
-
-            document = PdfDocument()
-
-            val schoolPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val document = PdfDocument()
+            val titlePaint = Paint().apply {
                 color = Color.parseColor("#0F172A")
-                textSize = 14.5f
-                textAlign = Paint.Align.CENTER
+                textSize = 16f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
-            val directoratePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#334155")
-                textSize = 8.8f
-                textAlign = Paint.Align.CENTER
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val docTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#1E3A8A")
-                textSize = 11f
-                textAlign = Paint.Align.CENTER
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val metaLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#0F172A")
-                textSize = 8.5f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val metaAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#1E3A8A")
-                textSize = 8.5f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val metaValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#334155")
-                textSize = 8.5f
-            }
-            val metaStatusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#16A34A")
-                textSize = 8.5f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val dividerPaint = Paint().apply {
-                color = Color.parseColor("#CBD5E1")
-                strokeWidth = 0.9f
+            val subPaint = Paint().apply {
+                color = Color.parseColor("#475569")
+                textSize = 10f
             }
             val headerBgPaint = Paint().apply {
-                color = Color.parseColor("#0F2744")
+                color = Color.parseColor("#1E3A8A")
             }
-            val headerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val headerTextPaint = Paint().apply {
                 color = Color.WHITE
-                textSize = 8.5f
+                textSize = 9.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val stripePaint = Paint().apply {
@@ -140,472 +56,145 @@ object PdfReportExporter {
             }
             val borderPaint = Paint().apply {
                 color = Color.parseColor("#CBD5E1")
-                strokeWidth = 0.7f
+                strokeWidth = 0.8f
                 style = Paint.Style.STROKE
             }
-            val cellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#1E293B")
-                textSize = 8.5f
-            }
-            val nameCellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            val cellPaint = TextPaint().apply {
                 color = Color.parseColor("#0F172A")
-                textSize = 8.5f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val footerLeftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#64748B")
-                textSize = 7.8f
-            }
-            val footerRightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#64748B")
-                textSize = 7.8f
-                textAlign = Paint.Align.RIGHT
+                textSize = 9f
+                isAntiAlias = true
             }
 
-            // Column proportions matching pdfExportService.js (273mm usable -> 778pt usable)
+            // 6 Columns: DATE | NAME | CLASS | SUBJECT | EXCEPTIONS | EFFECTS
             val tableWidth = PAGE_WIDTH - (MARGIN * 2)
             val colWidths = floatArrayOf(
-                tableWidth * 0.095f, // DATE
-                tableWidth * 0.175f, // NAME / DRIVER NAME
-                tableWidth * 0.090f, // CLASS / BUS NO.
-                tableWidth * 0.135f, // SUBJECT / COMPLIANCE CHECK
-                tableWidth * 0.265f, // EXCEPTIONS
-                tableWidth * 0.240f  // EFFECTS
+                74f,   // DATE
+                122f,  // NAME
+                86f,   // CLASS
+                94f,   // SUBJECT
+                210f,  // EXCEPTIONS
+                tableWidth - (74f + 122f + 86f + 94f + 210f) // EFFECTS
             )
-            val isTransport = scope == ReportScope.TRANSPORT
-            val colHeaders = if (isTransport) {
-                ReportExportData.transportColumns
-            } else {
-                ReportExportData.standardColumns
-            }
+            val colHeaders = listOf("DATE", "NAME", "CLASS", "SUBJECT", "EXCEPTIONS", "EFFECTS")
 
-            fun drawTableHeader(c: Canvas, topY: Float): Float {
-                val hHeight = 23f
-                c.drawRect(MARGIN, topY, MARGIN + tableWidth, topY + hHeight, headerBgPaint)
-                var x = MARGIN
-                colHeaders.forEachIndexed { idx, label ->
-                    val centered = idx == 0 || idx == 2
-                    if (centered) {
-                        val centerPaint = Paint(headerTextPaint).apply { textAlign = Paint.Align.CENTER }
-                        c.drawText(label, x + colWidths[idx] / 2f, topY + 14.5f, centerPaint)
-                    } else {
-                        c.drawText(label, x + 6f, topY + 14.5f, headerTextPaint)
-                    }
-                    x += colWidths[idx]
-                }
-                return topY + hHeight
-            }
-
-            fun drawFirstPageHeader(c: Canvas): Float {
-                var y = 24f
-                crestBitmap?.let { bmp ->
-                    val dest = RectF(MARGIN, y, MARGIN + 52f, y + 52f)
-                    c.drawBitmap(bmp, null, dest, null)
-                }
-
-                val centerX = PAGE_WIDTH / 2f
-                c.drawText("JCBEST SCHOOLS INTERNATIONAL", centerX, y + 15f, schoolPaint)
-                c.drawText(
-                    "DIRECTORATE OF ACADEMIC QUALITY ASSURANCE & INSTITUTIONAL COMPLIANCE",
-                    centerX,
-                    y + 30f,
-                    directoratePaint
-                )
-                c.drawText("OFFICIAL COMPLIANCE EXCEPTION REPORT", centerX, y + 46f, docTitlePaint)
-
-                y += 66f
-                // Metadata row
-                c.drawText("REPORT SCOPE:", MARGIN, y, metaLabelPaint)
-                c.drawText(scope.label, MARGIN + 74f, y, metaAccentPaint)
-
-                c.drawText("PERIOD:", MARGIN + 195f, y, metaLabelPaint)
-                c.drawText(displayPeriod, MARGIN + 234f, y, metaValuePaint)
-
-                c.drawText("RECORDS:", MARGIN + 430f, y, metaLabelPaint)
-                c.drawText("${prepared.rows.size} Exception(s)", MARGIN + 478f, y, metaAccentPaint)
-
-                c.drawText("GENERATED:", MARGIN + 575f, y, metaLabelPaint)
-                c.drawText(prepared.generatedDateDisplay, MARGIN + 632f, y, metaValuePaint)
-
-                c.drawText("Statutory Archive", MARGIN + 704f, y, metaStatusPaint)
-
-                y += 8f
-                c.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, dividerPaint)
-                return y + 10f
-            }
-
-            fun drawContinuedPageHeader(c: Canvas): Float {
-                c.drawText(
-                    "JCBest Schools International · ${scope.label} Compliance Report ($displayPeriod)",
-                    MARGIN,
-                    28f,
-                    footerLeftPaint
-                )
-                return drawTableHeader(c, 36f)
-            }
-
-            // Pre-build pages so we know total page count for "Page X of Y"
-            val finishedPagesInfo = mutableListOf<Int>()
             var pageNum = 1
             var pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create()
             var page = document.startPage(pageInfo)
             var canvas = page.canvas
 
-            var currentY = drawFirstPageHeader(canvas)
+            fun drawHeader(c: Canvas, isFirstPage: Boolean): Float {
+                var y = MARGIN
+                c.drawText("JC-BEST SCHOOLS INTERNATIONAL", MARGIN, y + 12f, titlePaint)
+                y += 18f
+                val termLabel = if (term == "ALL") "All Terms" else term
+                c.drawText(
+                    "Compliance Audit Report • Scope: ${scope.label} • $termLabel • Period: $dateLabel • Total Records: ${reports.size}",
+                    MARGIN,
+                    y + 10f,
+                    subPaint
+                )
+                y += 18f
+                if (isFirstPage) {
+                    val seenCount = reports.count { it.isSeen }
+                    val unseenCount = reports.size - seenCount
+                    c.drawText(
+                        "Audit Summary: $seenCount Reviewed (Seen) | $unseenCount Pending Review (Unseen) | Generated: ${AcademicWeekEngine.todayIso()}",
+                        MARGIN,
+                        y + 8f,
+                        subPaint
+                    )
+                    y += 16f
+                }
+
+                // Table Column Header Row
+                c.drawRect(MARGIN, y, MARGIN + tableWidth, y + 22f, headerBgPaint)
+                var x = MARGIN
+                colHeaders.forEachIndexed { idx, label ->
+                    c.drawText(label, x + 6f, y + 14.5f, headerTextPaint)
+                    x += colWidths[idx]
+                }
+                return y + 22f
+            }
 
             fun drawFooter(c: Canvas, num: Int) {
                 c.drawText(
-                    "JCBest Schools International · Official Statutory Compliance Dossier",
+                    "JC-Best Directorate Compliance System — Confidential Official Record • Page $num",
                     MARGIN,
-                    PAGE_HEIGHT - 14f,
-                    footerLeftPaint
-                )
-                c.drawText(
-                    "Page $num",
-                    PAGE_WIDTH - MARGIN,
-                    PAGE_HEIGHT - 14f,
-                    footerRightPaint
+                    PAGE_HEIGHT - 16f,
+                    subPaint
                 )
             }
 
-            if (prepared.rows.isEmpty()) {
-                val boxTop = currentY + 8f
-                val boxBottom = boxTop + 76f
-                canvas.drawRoundRect(
-                    RectF(MARGIN, boxTop, PAGE_WIDTH - MARGIN, boxBottom),
-                    8f,
-                    8f,
-                    stripePaint
-                )
-                canvas.drawRoundRect(
-                    RectF(MARGIN, boxTop, PAGE_WIDTH - MARGIN, boxBottom),
-                    8f,
-                    8f,
-                    borderPaint
-                )
-                val emptyTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#334155")
-                    textSize = 11f
-                    textAlign = Paint.Align.CENTER
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                }
-                val emptySubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#64748B")
-                    textSize = 9f
-                    textAlign = Paint.Align.CENTER
-                }
-                canvas.drawText(
-                    "No exception records found for the selected report scope and reporting period.",
-                    PAGE_WIDTH / 2f,
-                    boxTop + 32f,
-                    emptyTitlePaint
-                )
-                canvas.drawText(
-                    "Audit query executed across ${scope.label} records within $displayPeriod. Zero statutory exceptions recorded.",
-                    PAGE_WIDTH / 2f,
-                    boxTop + 50f,
-                    emptySubPaint
-                )
-                drawFooter(canvas, pageNum)
-                document.finishPage(page)
-            } else {
-                currentY = drawTableHeader(canvas, currentY)
+            var currentY = drawHeader(canvas, true)
 
-                var rowsWritten = 0
-                val maxBodyBottom = PAGE_HEIGHT - 34f
+            val sorted = reports.sortedByDescending { it.incidentDate }
+            sorted.forEachIndexed { index, r ->
+                val values = listOf(
+                    r.incidentDate.ifBlank { "-" },
+                    (r.staffName ?: r.assignedLocation ?: r.division).ifBlank { "-" },
+                    r.className ?: r.assignedLocation ?: "-",
+                    r.subject ?: r.category.ifBlank { "-" },
+                    listOfNotNull(
+                        r.complianceCheck.takeIf { it.isNotBlank() },
+                        r.exceptionText.takeIf { it.isNotBlank() }
+                    ).joinToString(": "),
+                    r.effectText.ifBlank { "-" }
+                )
 
-                fun startNewPdfPage() {
+                val layouts = values.mapIndexed { idx, text ->
+                    StaticLayout.Builder.obtain(
+                        text,
+                        0,
+                        text.length,
+                        cellPaint,
+                        (colWidths[idx] - 10f).toInt().coerceAtLeast(30)
+                    )
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setLineSpacing(1.5f, 1f)
+                        .build()
+                }
+                val rowHeight = (layouts.maxOf { it.height } + 12f).coerceAtLeast(22f)
+
+                if (currentY + rowHeight > PAGE_HEIGHT - 36f) {
                     drawFooter(canvas, pageNum)
                     document.finishPage(page)
-                    finishedPagesInfo.add(pageNum)
                     pageNum++
                     pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create()
                     page = document.startPage(pageInfo)
                     canvas = page.canvas
-                    currentY = drawContinuedPageHeader(canvas)
+                    currentY = drawHeader(canvas, false)
                 }
 
-                fun buildStaticLayout(
-                    text: String,
-                    paint: TextPaint,
-                    widthPx: Int,
-                    alignment: Layout.Alignment
-                ): StaticLayout {
-                    return StaticLayout.Builder.obtain(
-                        text,
-                        0,
-                        text.length,
-                        paint,
-                        widthPx.coerceAtLeast(24)
-                    )
-                        .setAlignment(alignment)
-                        .setLineSpacing(1.5f, 1.05f)
-                        .build()
+                if (index % 2 == 1) {
+                    canvas.drawRect(MARGIN, currentY, MARGIN + tableWidth, currentY + rowHeight, stripePaint)
                 }
+                canvas.drawRect(MARGIN, currentY, MARGIN + tableWidth, currentY + rowHeight, borderPaint)
 
-                prepared.rows.forEachIndexed { index, row ->
-                    if (!isTransport && row.isGroup && row.subRows.isNotEmpty()) {
-                        val dateLayout = buildStaticLayout(
-                            row.date,
-                            cellPaint,
-                            (colWidths[0] - 10f).toInt(),
-                            Layout.Alignment.ALIGN_CENTER
-                        )
-                        val exLayout = buildStaticLayout(
-                            row.exception,
-                            cellPaint,
-                            (colWidths[4] - 10f).toInt(),
-                            Layout.Alignment.ALIGN_NORMAL
-                        )
-                        val effLayout = buildStaticLayout(
-                            row.effect,
-                            cellPaint,
-                            (colWidths[5] - 10f).toInt(),
-                            Layout.Alignment.ALIGN_NORMAL
-                        )
-
-                        val subLayouts = row.subRows.map { sub ->
-                            Triple(
-                                buildStaticLayout(
-                                    sub.name,
-                                    nameCellPaint,
-                                    (colWidths[1] - 10f).toInt(),
-                                    Layout.Alignment.ALIGN_NORMAL
-                                ),
-                                buildStaticLayout(
-                                    sub.className,
-                                    cellPaint,
-                                    (colWidths[2] - 10f).toInt(),
-                                    Layout.Alignment.ALIGN_CENTER
-                                ),
-                                buildStaticLayout(
-                                    sub.subject,
-                                    cellPaint,
-                                    (colWidths[3] - 10f).toInt(),
-                                    Layout.Alignment.ALIGN_NORMAL
-                                )
-                            )
-                        }
-
-                        val subHeights = subLayouts.map { (nL, cL, sL) ->
-                            (maxOf(nL.height, cL.height, sL.height) + 12f).coerceAtLeast(22f)
-                        }.toMutableList()
-
-                        val minSpannedHeight = (maxOf(dateLayout.height, exLayout.height, effLayout.height) + 12f)
-                            .coerceAtLeast(22f)
-                        val rawTotalHeight = subHeights.sum()
-                        if (rawTotalHeight < minSpannedHeight) {
-                            val extraEach = (minSpannedHeight - rawTotalHeight) / subHeights.size
-                            for (i in subHeights.indices) {
-                                subHeights[i] += extraEach
-                            }
-                        }
-                        val totalGroupHeight = subHeights.sum()
-                        val fullFreshPageCapacity = maxBodyBottom - 59f
-
-                        if (totalGroupHeight <= fullFreshPageCapacity) {
-                            if (currentY + totalGroupHeight > maxBodyBottom) {
-                                startNewPdfPage()
-                            }
-
-                            val blockTop = currentY
-                            if (index % 2 == 1) {
-                                canvas.drawRect(
-                                    MARGIN,
-                                    blockTop,
-                                    MARGIN + tableWidth,
-                                    blockTop + totalGroupHeight,
-                                    stripePaint
-                                )
-                            }
-                            canvas.drawRect(
-                                MARGIN,
-                                blockTop,
-                                MARGIN + tableWidth,
-                                blockTop + totalGroupHeight,
-                                borderPaint
-                            )
-
-                            // Full-height vertical column borders
-                            var vx = MARGIN
-                            for (colIdx in 0 until colWidths.lastIndex) {
-                                vx += colWidths[colIdx]
-                                canvas.drawLine(vx, blockTop, vx, blockTop + totalGroupHeight, borderPaint)
-                            }
-
-                            // Horizontal sub-dividers ONLY across Name (col 1), Class (col 2), Subject (col 3)
-                            val col1X = MARGIN + colWidths[0]
-                            val col2X = col1X + colWidths[1]
-                            val col3X = col2X + colWidths[2]
-                            val col4X = col3X + colWidths[3]
-                            val col5X = col4X + colWidths[4]
-                            var divY = blockTop
-                            for (subIdx in 0 until subHeights.lastIndex) {
-                                divY += subHeights[subIdx]
-                                canvas.drawLine(col1X, divY, col4X, divY, borderPaint)
-                            }
-
-                            // Col 0 (Date - vertically centered in spanned cell)
-                            val dateTopOffset = ((totalGroupHeight - dateLayout.height) / 2f).coerceAtLeast(6f)
-                            canvas.save()
-                            canvas.translate(MARGIN + 5f, blockTop + dateTopOffset)
-                            dateLayout.draw(canvas)
-                            canvas.restore()
-
-                            // Col 4 (Exceptions) & Col 5 (Effects) - top-aligned in spanned cell
-                            canvas.save()
-                            canvas.translate(col4X + 5f, blockTop + 6f)
-                            exLayout.draw(canvas)
-                            canvas.restore()
-
-                            canvas.save()
-                            canvas.translate(col5X + 5f, blockTop + 6f)
-                            effLayout.draw(canvas)
-                            canvas.restore()
-
-                            // Sub-rows Col 1 (Name), Col 2 (Class), Col 3 (Subject)
-                            var subY = blockTop
-                            subLayouts.forEachIndexed { subIdx, (nLayout, cLayout, sLayout) ->
-                                canvas.save()
-                                canvas.translate(col1X + 5f, subY + 6f)
-                                nLayout.draw(canvas)
-                                canvas.restore()
-
-                                canvas.save()
-                                canvas.translate(col2X + 5f, subY + 6f)
-                                cLayout.draw(canvas)
-                                canvas.restore()
-
-                                canvas.save()
-                                canvas.translate(col3X + 5f, subY + 6f)
-                                sLayout.draw(canvas)
-                                canvas.restore()
-
-                                subY += subHeights[subIdx]
-                            }
-
-                            currentY += totalGroupHeight
-                        } else {
-                            // Oversized group safety fallback: split across pages by sub-row slice
-                            var startIdx = 0
-                            while (startIdx < subLayouts.size) {
-                                if (currentY + subHeights[startIdx] > maxBodyBottom) {
-                                    startNewPdfPage()
-                                }
-                                val avail = maxBodyBottom - currentY
-                                var endIdx = startIdx
-                                var sliceHeight = 0f
-                                while (endIdx < subLayouts.size &&
-                                    (endIdx == startIdx || sliceHeight + subHeights[endIdx] <= avail)
-                                ) {
-                                    sliceHeight += subHeights[endIdx]
-                                    endIdx++
-                                }
-
-                                val blockTop = currentY
-                                if (index % 2 == 1) {
-                                    canvas.drawRect(MARGIN, blockTop, MARGIN + tableWidth, blockTop + sliceHeight, stripePaint)
-                                }
-                                canvas.drawRect(MARGIN, blockTop, MARGIN + tableWidth, blockTop + sliceHeight, borderPaint)
-
-                                var vx = MARGIN
-                                for (colIdx in 0 until colWidths.lastIndex) {
-                                    vx += colWidths[colIdx]
-                                    canvas.drawLine(vx, blockTop, vx, blockTop + sliceHeight, borderPaint)
-                                }
-
-                                val col1X = MARGIN + colWidths[0]
-                                val col2X = col1X + colWidths[1]
-                                val col3X = col2X + colWidths[2]
-                                val col4X = col3X + colWidths[3]
-                                val col5X = col4X + colWidths[4]
-
-                                var divY = blockTop
-                                for (subIdx in startIdx until endIdx - 1) {
-                                    divY += subHeights[subIdx]
-                                    canvas.drawLine(col1X, divY, col4X, divY, borderPaint)
-                                }
-
-                                if (startIdx == 0) {
-                                    val dateTopOffset = ((sliceHeight - dateLayout.height) / 2f).coerceAtLeast(6f)
-                                    canvas.save(); canvas.translate(MARGIN + 5f, blockTop + dateTopOffset); dateLayout.draw(canvas); canvas.restore()
-                                    if (exLayout.height + 12f <= sliceHeight) {
-                                        canvas.save(); canvas.translate(col4X + 5f, blockTop + 6f); exLayout.draw(canvas); canvas.restore()
-                                    }
-                                    if (effLayout.height + 12f <= sliceHeight) {
-                                        canvas.save(); canvas.translate(col5X + 5f, blockTop + 6f); effLayout.draw(canvas); canvas.restore()
-                                    }
-                                }
-
-                                var subY = blockTop
-                                for (subIdx in startIdx until endIdx) {
-                                    val (nLayout, cLayout, sLayout) = subLayouts[subIdx]
-                                    canvas.save(); canvas.translate(col1X + 5f, subY + 6f); nLayout.draw(canvas); canvas.restore()
-                                    canvas.save(); canvas.translate(col2X + 5f, subY + 6f); cLayout.draw(canvas); canvas.restore()
-                                    canvas.save(); canvas.translate(col3X + 5f, subY + 6f); sLayout.draw(canvas); canvas.restore()
-                                    subY += subHeights[subIdx]
-                                }
-
-                                currentY += sliceHeight
-                                startIdx = endIdx
-                            }
-                        }
-
-                        rowsWritten++
-                    } else {
-                        val values = listOf(
-                            row.date,
-                            if (isTransport) row.driverName else row.name,
-                            if (isTransport) row.busNumber else row.className,
-                            if (isTransport) row.complianceCheck else row.subject,
-                            row.exception,
-                            row.effect
-                        )
-
-                        val layouts = values.mapIndexed { idx, text ->
-                            val paint = if (idx == 1) nameCellPaint else cellPaint
-                            val alignment = if (idx == 0 || idx == 2) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
-                            buildStaticLayout(text, paint, (colWidths[idx] - 10f).toInt(), alignment)
-                        }
-                        val rowHeight = (layouts.maxOf { it.height } + 12f).coerceAtLeast(22f)
-
-                        if (currentY + rowHeight > maxBodyBottom) {
-                            startNewPdfPage()
-                        }
-
-                        if (index % 2 == 1) {
-                            canvas.drawRect(MARGIN, currentY, MARGIN + tableWidth, currentY + rowHeight, stripePaint)
-                        }
-                        canvas.drawRect(MARGIN, currentY, MARGIN + tableWidth, currentY + rowHeight, borderPaint)
-
-                        var x = MARGIN
-                        layouts.forEachIndexed { idx, layout ->
-                            canvas.save()
-                            canvas.translate(x + 5f, currentY + 6f)
-                            layout.draw(canvas)
-                            canvas.restore()
-                            x += colWidths[idx]
-                            if (idx < layouts.lastIndex) {
-                                canvas.drawLine(x, currentY, x, currentY + rowHeight, borderPaint)
-                            }
-                        }
-                        currentY += rowHeight
-                        rowsWritten++
+                var x = MARGIN
+                layouts.forEachIndexed { idx, layout ->
+                    canvas.save()
+                    canvas.translate(x + 5f, currentY + 6f)
+                    layout.draw(canvas)
+                    canvas.restore()
+                    x += colWidths[idx]
+                    if (idx < layouts.lastIndex) {
+                        canvas.drawLine(x, currentY, x, currentY + rowHeight, borderPaint)
                     }
                 }
-
-                if (rowsWritten != prepared.records.size) {
-                    throw IllegalStateException(
-                        "Generation Data Integrity Failure: Selected source count (${prepared.records.size}) does not match table rows written ($rowsWritten)."
-                    )
-                }
-
-                drawFooter(canvas, pageNum)
-                document.finishPage(page)
+                currentY += rowHeight
             }
 
-            val outFile = File(context.cacheDir, prepared.filename)
+            if (sorted.isEmpty()) {
+                canvas.drawText("No exceptions recorded matching this filter.", MARGIN + 8f, currentY + 22f, subPaint)
+            }
+
+            drawFooter(canvas, pageNum)
+            document.finishPage(page)
+
+            val fileName = "JCBest_${scope.label.replace(Regex("[^a-zA-Z0-9]"), "_")}_${AcademicWeekEngine.todayIso()}.pdf"
+            val outFile = File(context.cacheDir, fileName)
             FileOutputStream(outFile).use { document.writeTo(it) }
+            document.close()
 
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -618,12 +207,9 @@ object PdfReportExporter {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
-            Result.success(outFile to prepared)
+            Result.success(outFile)
         } catch (e: Exception) {
             Result.failure(e)
-        } finally {
-            runCatching { document?.close() }
-            runCatching { crestBitmap?.recycle() }
         }
     }
 }

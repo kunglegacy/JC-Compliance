@@ -20,7 +20,8 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
-import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Surface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,87 +34,24 @@ import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-data class VideoCompressionPlan(
-    val shouldCompress: Boolean,
-    val maxEdge: Int,
-    val targetBitrateBps: Int,
-    val frameRate: Int,
-    val targetBytes: Long
-)
-
 data class CompressedMediaResult(
     val file: File,
     val mimeType: String,
     val originalBytes: Long,
-    val compressedBytes: Long,
-    val skipped: Boolean = false,
-    val reductionPercent: Int = 0,
-    val width: Int = 0,
-    val height: Int = 0,
-    val durationMs: Long = 0L,
-    val thumbnailFile: File? = null
+    val compressedBytes: Long
 )
 
 object MediaCompressor {
 
-    const val MIN_VIDEO_COMPRESS_BYTES = 2_400_000L
-    const val SAFE_PROXY_CEILING_BYTES = 3_400_000L
-    private const val MAX_IMAGE_DIMENSION = 1200
-    private const val TARGET_IMAGE_MAX_BYTES = 180 * 1024 // Compact crisp Web/Audit target (~180 KB)
-    private const val MAX_AVATAR_DIMENSION = 300
-    private const val TARGET_AVATAR_MAX_BYTES = 98 * 1024 // Strictly under 100 KB square JPEG
-    private const val MAX_VIDEO_DIMENSION = 854 // 480p-level 16:9 long edge for fast uploads
-    private const val COMPACT_VIDEO_DIMENSION = 640 // Compact edge for longer/larger clips
-    private const val TARGET_VIDEO_BITRATE = 520_000 // ~520 kbps crisp H.264 video
-    private const val LONG_VIDEO_BITRATE = 420_000 // ~420 kbps for videos > 30s
-    private const val MIN_VIDEO_BITRATE = 360_000 // Minimum floor to preserve readability
+    private const val MAX_IMAGE_DIMENSION = 1440
+    private const val TARGET_IMAGE_MAX_BYTES = 450 * 1024 // ~450 KB target like WhatsApp HD
+    private const val MAX_AVATAR_DIMENSION = 512
+    private const val MAX_VIDEO_DIMENSION = 720
+    private const val DEFAULT_VIDEO_BITRATE = 750_000 // ~750 kbps crisp mobile H.264
+    private const val MIN_VIDEO_BITRATE = 420_000
+    private const val MAX_VIDEO_BITRATE = 950_000
     private const val VIDEO_FRAME_RATE = 24
     private const val VIDEO_IFRAME_INTERVAL = 2
-
-    fun computeVideoCompressionPlan(
-        origSizeBytes: Long,
-        durationMs: Long,
-        srcWidth: Int,
-        srcHeight: Int
-    ): VideoCompressionPlan {
-        val maxSide = max(srcWidth, srcHeight)
-        if (origSizeBytes <= MIN_VIDEO_COMPRESS_BYTES && (maxSide == 0 || maxSide <= 1280)) {
-            return VideoCompressionPlan(
-                shouldCompress = false,
-                maxEdge = maxSide.takeIf { it > 0 } ?: MAX_VIDEO_DIMENSION,
-                targetBitrateBps = TARGET_VIDEO_BITRATE,
-                frameRate = VIDEO_FRAME_RATE,
-                targetBytes = origSizeBytes
-            )
-        }
-
-        val durationSec = (durationMs / 1000.0).coerceAtLeast(1.0)
-        val audioReserveBps = 96_000
-        // Aim to stay comfortably within proxy ceiling (~3.4 MB) for standard clips when helpful
-        val targetBytes = if (origSizeBytes > SAFE_PROXY_CEILING_BYTES) {
-            SAFE_PROXY_CEILING_BYTES
-        } else {
-            (origSizeBytes * 0.72).toLong().coerceAtLeast(1_200_000L)
-        }
-        val budgetTotalBps = ((targetBytes * 8.0) / durationSec).toInt()
-        val budgetVideoBps = (budgetTotalBps - audioReserveBps).coerceIn(MIN_VIDEO_BITRATE, 1_100_000)
-
-        val baseBitrate = if (durationMs > 30_000L) LONG_VIDEO_BITRATE else TARGET_VIDEO_BITRATE
-        val chosenBitrate = minOf(baseBitrate, budgetVideoBps).coerceAtLeast(MIN_VIDEO_BITRATE)
-        val chosenEdge = when {
-            durationSec > 180.0 || origSizeBytes > 25_000_000L || chosenBitrate <= 390_000 -> COMPACT_VIDEO_DIMENSION
-            else -> MAX_VIDEO_DIMENSION
-        }
-        val chosenFps = if (durationSec > 120.0) 20 else VIDEO_FRAME_RATE
-
-        return VideoCompressionPlan(
-            shouldCompress = true,
-            maxEdge = chosenEdge,
-            targetBitrateBps = chosenBitrate,
-            frameRate = chosenFps,
-            targetBytes = targetBytes
-        )
-    }
 
     suspend fun compressImageFile(
         context: Context,
@@ -151,50 +89,30 @@ object MediaCompressor {
             val outDir = File(context.cacheDir, "compressed_media").apply { if (!exists()) mkdirs() }
             val outFile = File(outDir, "img_${System.currentTimeMillis()}_${sourceFile.nameWithoutExtension}.jpg")
 
-            var quality = 78
+            var quality = 80
             var bestBytes: ByteArray
             while (true) {
                 val baos = ByteArrayOutputStream()
                 bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
                 bestBytes = baos.toByteArray()
-                if (bestBytes.size <= targetMaxBytes || quality <= 38) break
+                if (bestBytes.size <= targetMaxBytes || quality <= 56) break
                 quality -= 8
-            }
-            val finalW = bitmap.width
-            val finalH = bitmap.height
-            if (bestBytes.size > targetMaxBytes && max(bitmap.width, bitmap.height) > 900) {
-                val smaller = scaleDownIfNeeded(bitmap, 900)
-                val baos2 = ByteArrayOutputStream()
-                smaller.compress(Bitmap.CompressFormat.JPEG, 52, baos2)
-                val candidate = baos2.toByteArray()
-                if (candidate.size < bestBytes.size) {
-                    bestBytes = candidate
-                }
-                if (smaller != bitmap) smaller.recycle()
             }
             bitmap.recycle()
 
             FileOutputStream(outFile).use { it.write(bestBytes) }
             onProgress(1f)
 
-            val keepOut = outFile.length() < origSize || orientation != ExifInterface.ORIENTATION_NORMAL
-            val finalFile = if (keepOut) outFile else {
-                runCatching { outFile.delete() }
+            val finalFile = if (outFile.length() < origSize || orientation != ExifInterface.ORIENTATION_NORMAL) {
+                outFile
+            } else {
                 sourceFile
             }
-            val finalBytes = finalFile.length().coerceAtLeast(1L)
-            val pct = if (finalBytes < origSize) {
-                (((origSize - finalBytes).toDouble() / origSize.toDouble()) * 100.0).roundToInt().coerceIn(0, 99)
-            } else 0
             CompressedMediaResult(
                 file = finalFile,
                 mimeType = "image/jpeg",
                 originalBytes = origSize,
-                compressedBytes = finalBytes,
-                skipped = finalFile == sourceFile,
-                reductionPercent = pct,
-                width = finalW,
-                height = finalH
+                compressedBytes = finalFile.length()
             )
         }
     }
@@ -225,116 +143,17 @@ object MediaCompressor {
         res
     }
 
-    /**
-     * Compresses an avatar image to a square JPEG (max 300x300 px, ~75% quality, under 100 KB).
-     */
     suspend fun compressAvatarUri(
         context: Context,
         uri: Uri,
         onProgress: (Float) -> Unit = {}
-    ): Result<CompressedMediaResult> = withContext(Dispatchers.IO) {
-        val tempDir = File(context.cacheDir, "compressed_src").apply { if (!exists()) mkdirs() }
-        val tempFile = File(tempDir, "avatar_src_${System.currentTimeMillis()}.jpg")
-        val copied = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempFile).use { output -> input.copyTo(output) }
-            }
-            tempFile.exists() && tempFile.length() > 0L
-        }.getOrDefault(false)
-
-        if (!copied) {
-            return@withContext Result.failure(IllegalStateException("Unable to read selected photo."))
-        }
-        try {
-            compressAvatarFile(context, tempFile, onProgress)
-        } finally {
-            runCatching { tempFile.delete() }
-        }
-    }
-
-    suspend fun compressAvatarFile(
-        context: Context,
-        sourceFile: File,
-        onProgress: (Float) -> Unit = {}
-    ): Result<CompressedMediaResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            onProgress(0.15f)
-            val origSize = sourceFile.length().coerceAtLeast(1L)
-            val orientation = readExifOrientation(sourceFile)
-
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
-            val rawW = bounds.outWidth
-            val rawH = bounds.outHeight
-            if (rawW <= 0 || rawH <= 0) {
-                throw IllegalArgumentException("Unable to decode avatar image dimensions.")
-            }
-
-            val sampleSize = calculateInSampleSize(rawW, rawH, MAX_AVATAR_DIMENSION)
-            onProgress(0.35f)
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            var bitmap = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts)
-                ?: throw IllegalStateException("Failed to decode avatar image.")
-
-            bitmap = applyExifOrientation(bitmap, orientation)
-
-            // Center-crop to 1:1 square
-            val squareSize = minOf(bitmap.width, bitmap.height)
-            if (bitmap.width != bitmap.height && squareSize > 0) {
-                val x = (bitmap.width - squareSize) / 2
-                val y = (bitmap.height - squareSize) / 2
-                val cropped = Bitmap.createBitmap(bitmap, x, y, squareSize, squareSize)
-                if (cropped != bitmap) bitmap.recycle()
-                bitmap = cropped
-            }
-
-            // Resize to max 300x300 px
-            val targetDim = minOf(bitmap.width, MAX_AVATAR_DIMENSION).coerceAtLeast(1)
-            if (bitmap.width != targetDim || bitmap.height != targetDim) {
-                val scaled = Bitmap.createScaledBitmap(bitmap, targetDim, targetDim, true)
-                if (scaled != bitmap) bitmap.recycle()
-                bitmap = scaled
-            }
-            onProgress(0.65f)
-
-            var quality = 75
-            var bestBytes: ByteArray
-            while (true) {
-                val baos = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-                bestBytes = baos.toByteArray()
-                if (bestBytes.size <= TARGET_AVATAR_MAX_BYTES || quality <= 38) break
-                quality -= 7
-            }
-
-            if (bestBytes.size > TARGET_AVATAR_MAX_BYTES && bitmap.width > 220) {
-                val smaller = Bitmap.createScaledBitmap(bitmap, 220, 220, true)
-                val baos2 = ByteArrayOutputStream()
-                smaller.compress(Bitmap.CompressFormat.JPEG, 60, baos2)
-                val candidate = baos2.toByteArray()
-                if (candidate.size < bestBytes.size) {
-                    bestBytes = candidate
-                }
-                if (smaller != bitmap) smaller.recycle()
-            }
-            bitmap.recycle()
-
-            val outDir = File(context.cacheDir, "compressed_media").apply { if (!exists()) mkdirs() }
-            val outFile = File(outDir, "avatar_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(outFile).use { it.write(bestBytes) }
-            onProgress(1f)
-
-            CompressedMediaResult(
-                file = outFile,
-                mimeType = "image/jpeg",
-                originalBytes = origSize,
-                compressedBytes = outFile.length()
-            )
-        }
-    }
+    ): Result<CompressedMediaResult> = compressImageUri(
+        context = context,
+        uri = uri,
+        maxDimension = MAX_AVATAR_DIMENSION,
+        targetMaxBytes = 140 * 1024,
+        onProgress = onProgress
+    )
 
     suspend fun compressVideoFile(
         context: Context,
@@ -349,36 +168,27 @@ object MediaCompressor {
         var height = 0
         var rotation = 0
         var durationMs = 0L
+        var bitrate = 0
         runCatching {
             retriever.setDataSource(sourceFile.absolutePath)
             width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
         }
         runCatching { retriever.release() }
 
-        val plan = computeVideoCompressionPlan(
-            origSizeBytes = origSize,
-            durationMs = durationMs,
-            srcWidth = width,
-            srcHeight = height
-        )
-        if (!plan.shouldCompress) {
-            val thumb = extractAndSaveWebpThumbnail(context, sourceFile.absolutePath)
+        // Only skip re-encoding if the clip is already tiny (<= 500 KB) and compact resolution
+        val maxSide = max(width, height)
+        if (origSize <= 500_000L && (maxSide == 0 || maxSide <= MAX_VIDEO_DIMENSION)) {
             onProgress(1f)
             return@withContext Result.success(
                 CompressedMediaResult(
                     file = sourceFile,
                     mimeType = "video/mp4",
                     originalBytes = origSize,
-                    compressedBytes = origSize,
-                    skipped = true,
-                    reductionPercent = 0,
-                    width = width,
-                    height = height,
-                    durationMs = durationMs,
-                    thumbnailFile = thumb
+                    compressedBytes = origSize
                 )
             )
         }
@@ -394,44 +204,34 @@ object MediaCompressor {
                 srcHeight = height,
                 rotationDegrees = rotation,
                 durationUs = durationMs * 1000L,
-                maxEdge = plan.maxEdge,
-                targetBitrate = plan.targetBitrateBps,
-                frameRate = plan.frameRate,
+                srcBitrate = bitrate,
+                srcBytes = origSize,
                 onProgress = onProgress
             )
         }
 
-        val minSavingsThreshold = (origSize * 0.95).toLong()
-        val keepCompressed = transcodeRes.isSuccess &&
-            outFile.exists() &&
-            outFile.length() in 1024L..minSavingsThreshold
-
-        val finalFile = if (keepCompressed) {
-            outFile
+        if (transcodeRes.isSuccess && outFile.exists() && outFile.length() in 1024 until origSize) {
+            onProgress(1f)
+            Result.success(
+                CompressedMediaResult(
+                    file = outFile,
+                    mimeType = "video/mp4",
+                    originalBytes = origSize,
+                    compressedBytes = outFile.length()
+                )
+            )
         } else {
             runCatching { outFile.delete() }
-            sourceFile
-        }
-        val finalBytes = finalFile.length().coerceAtLeast(1L)
-        val pct = if (keepCompressed && finalBytes < origSize) {
-            (((origSize - finalBytes).toDouble() / origSize.toDouble()) * 100.0).roundToInt().coerceIn(0, 99)
-        } else 0
-        val thumb = extractAndSaveWebpThumbnail(context, finalFile.absolutePath)
-        onProgress(1f)
-        Result.success(
-            CompressedMediaResult(
-                file = finalFile,
-                mimeType = "video/mp4",
-                originalBytes = origSize,
-                compressedBytes = finalBytes,
-                skipped = !keepCompressed,
-                reductionPercent = pct,
-                width = width,
-                height = height,
-                durationMs = durationMs,
-                thumbnailFile = thumb
+            onProgress(1f)
+            Result.success(
+                CompressedMediaResult(
+                    file = sourceFile,
+                    mimeType = "video/mp4",
+                    originalBytes = origSize,
+                    compressedBytes = origSize
+                )
             )
-        )
+        }
     }
 
     suspend fun compressVideoUri(
@@ -458,27 +258,6 @@ object MediaCompressor {
         res
     }
 
-    suspend fun optimizeAttachmentMedia(
-        context: Context,
-        pathOrUri: String,
-        mediaType: String,
-        onProgress: (Float) -> Unit = {}
-    ): Result<CompressedMediaResult> = withContext(Dispatchers.IO) {
-        val isImage = mediaType.equals("image", ignoreCase = true)
-        val isVideo = mediaType.equals("video", ignoreCase = true)
-        when {
-            isImage && pathOrUri.startsWith("/") ->
-                compressImageFile(context, File(pathOrUri), onProgress = onProgress)
-            isImage ->
-                compressImageUri(context, Uri.parse(pathOrUri), onProgress = onProgress)
-            isVideo && pathOrUri.startsWith("/") ->
-                compressVideoFile(context, File(pathOrUri), onProgress = onProgress)
-            isVideo ->
-                compressVideoUri(context, Uri.parse(pathOrUri), onProgress = onProgress)
-            else -> Result.failure(IllegalArgumentException("Attachment type $mediaType does not require compression."))
-        }
-    }
-
     suspend fun extractVideoThumbnail(
         context: Context,
         pathOrUri: String
@@ -496,35 +275,6 @@ object MediaCompressor {
             null
         } finally {
             runCatching { retriever.release() }
-        }
-    }
-
-    suspend fun extractAndSaveWebpThumbnail(
-        context: Context,
-        pathOrUri: String,
-        maxEdge: Int = 480
-    ): File? = withContext(Dispatchers.IO) {
-        val raw = extractVideoThumbnail(context, pathOrUri) ?: return@withContext null
-        val scaled = scaleDownIfNeeded(raw, maxEdge)
-        val outDir = File(context.cacheDir, "compressed_media").apply { if (!exists()) mkdirs() }
-        val thumbFile = File(outDir, "thumb_${System.currentTimeMillis()}_${pathOrUri.hashCode()}.webp")
-        val saved = runCatching {
-            FileOutputStream(thumbFile).use { fos ->
-                val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Bitmap.CompressFormat.WEBP_LOSSY
-                } else {
-                    @Suppress("DEPRECATION")
-                    Bitmap.CompressFormat.WEBP
-                }
-                scaled.compress(fmt, 78, fos)
-            }
-            thumbFile.exists() && thumbFile.length() > 0L
-        }.getOrDefault(false)
-        if (scaled !== raw) scaled.recycle()
-        raw.recycle()
-        if (saved) thumbFile else {
-            runCatching { thumbFile.delete() }
-            null
         }
     }
 
@@ -578,9 +328,8 @@ object MediaCompressor {
         srcHeight: Int,
         rotationDegrees: Int,
         durationUs: Long,
-        maxEdge: Int = MAX_VIDEO_DIMENSION,
-        targetBitrate: Int = TARGET_VIDEO_BITRATE,
-        frameRate: Int = VIDEO_FRAME_RATE,
+        srcBitrate: Int,
+        srcBytes: Long,
         onProgress: (Float) -> Unit
     ) {
         val extractor = MediaExtractor()
@@ -611,17 +360,33 @@ object MediaCompressor {
         val rawW = if (srcWidth > 0) srcWidth else inputVideoFormat.getInteger(MediaFormat.KEY_WIDTH)
         val rawH = if (srcHeight > 0) srcHeight else inputVideoFormat.getInteger(MediaFormat.KEY_HEIGHT)
         val longest = max(rawW, rawH).coerceAtLeast(1)
-        val scale = if (longest > maxEdge) maxEdge.toFloat() / longest.toFloat() else 1f
+        val scale = if (longest > MAX_VIDEO_DIMENSION) MAX_VIDEO_DIMENSION.toFloat() / longest.toFloat() else 1f
         // Align to even multiples of 16 for hardware H.264 encoders
         val targetW = (((rawW * scale) / 16f).roundToInt() * 16).coerceAtLeast(160)
         val targetH = (((rawH * scale) / 16f).roundToInt() * 16).coerceAtLeast(160)
 
-        val chosenBitrate = targetBitrate.coerceAtLeast(MIN_VIDEO_BITRATE)
+        // Adaptive bitrate so output is guaranteed smaller than source while staying sharp
+        val durationSec = (durationUs / 1_000_000.0).coerceAtLeast(1.0)
+        val estimatedSourceBps = if (srcBitrate > 0) {
+            srcBitrate
+        } else {
+            ((srcBytes * 8.0) / durationSec).roundToInt()
+        }
+        val ceilingBySize = (((minOf((srcBytes * 0.48).toLong(), 4_000_000L) * 8.0) / durationSec) - 64_000.0).roundToInt()
+        val adaptiveBitrate = minOf(
+            DEFAULT_VIDEO_BITRATE,
+            (estimatedSourceBps * 0.52).roundToInt().coerceAtLeast(MIN_VIDEO_BITRATE),
+            ceilingBySize.coerceAtLeast(MIN_VIDEO_BITRATE)
+        ).coerceIn(MIN_VIDEO_BITRATE, MAX_VIDEO_BITRATE)
+
         val outputFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, targetW, targetH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, chosenBitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+            setInteger(MediaFormat.KEY_BIT_RATE, adaptiveBitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, VIDEO_FRAME_RATE)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, VIDEO_IFRAME_INTERVAL)
+            runCatching {
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            }
         }
 
         val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -658,7 +423,6 @@ object MediaCompressor {
             var decoderDone = false
             var encoderDone = false
             val totalUs = durationUs.coerceAtLeast(1_000_000L)
-            var lastVideoPtsUs = -1L
 
             while (!encoderDone) {
                 if (!extractorDone) {
@@ -703,7 +467,7 @@ object MediaCompressor {
                         encStatus == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             muxerVideoTrack = muxer.addTrack(encoder.outputFormat)
                             if (canPassAudio && inputAudioFormat != null) {
-                                muxerAudioTrack = runCatching { muxer.addTrack(inputAudioFormat) }.getOrDefault(-1)
+                                muxerAudioTrack = muxer.addTrack(inputAudioFormat)
                             }
                             muxer.start()
                             muxerStarted = true
@@ -711,10 +475,6 @@ object MediaCompressor {
                         encStatus >= 0 -> {
                             val outBuf = encoder.getOutputBuffer(encStatus)
                             if (outBuf != null && encInfo.size > 0 && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && muxerStarted) {
-                                if (encInfo.presentationTimeUs <= lastVideoPtsUs) {
-                                    encInfo.presentationTimeUs = lastVideoPtsUs + 1_000L
-                                }
-                                lastVideoPtsUs = encInfo.presentationTimeUs
                                 outBuf.position(encInfo.offset)
                                 outBuf.limit(encInfo.offset + encInfo.size)
                                 muxer.writeSampleData(muxerVideoTrack, outBuf, encInfo)
@@ -729,27 +489,22 @@ object MediaCompressor {
                 }
             }
 
-            // Copy AAC audio track verbatim (wrapped safely so exotic audio never breaks video compression)
+            // Copy AAC audio track verbatim (fast & preserves clean voice/ambient audio)
             if (muxerStarted && muxerAudioTrack >= 0 && audioTrackIndex >= 0) {
-                runCatching {
-                    extractor.unselectTrack(videoTrackIndex)
-                    extractor.selectTrack(audioTrackIndex)
-                    extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                    val audioBuf = ByteBuffer.allocate(256 * 1024)
-                    val audioInfo = MediaCodec.BufferInfo()
-                    var lastAudioPtsUs = -1L
-                    while (true) {
-                        val size = extractor.readSampleData(audioBuf, 0)
-                        if (size < 0) break
-                        val pts = extractor.sampleTime.coerceAtLeast(lastAudioPtsUs + 1L)
-                        lastAudioPtsUs = pts
-                        audioInfo.offset = 0
-                        audioInfo.size = size
-                        audioInfo.presentationTimeUs = pts
-                        audioInfo.flags = extractor.sampleFlags
-                        muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
-                        extractor.advance()
-                    }
+                extractor.unselectTrack(videoTrackIndex)
+                extractor.selectTrack(audioTrackIndex)
+                extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                val audioBuf = ByteBuffer.allocate(256 * 1024)
+                val audioInfo = MediaCodec.BufferInfo()
+                while (true) {
+                    val size = extractor.readSampleData(audioBuf, 0)
+                    if (size < 0) break
+                    audioInfo.offset = 0
+                    audioInfo.size = size
+                    audioInfo.presentationTimeUs = extractor.sampleTime
+                    audioInfo.flags = extractor.sampleFlags
+                    muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                    extractor.advance()
                 }
             }
             onProgress(0.98f)
@@ -823,6 +578,8 @@ object MediaCompressor {
         private var frameAvailable = false
         private val textureId: Int
         private val surfaceTexture: SurfaceTexture
+        private val callbackThread: HandlerThread
+        private val callbackHandler: Handler
         val surface: Surface
 
         private val program: Int
@@ -858,8 +615,12 @@ object MediaCompressor {
             aTextureHandle = GLES20.glGetAttribLocation(program, "aTextureCoord")
             uSTMatrixHandle = GLES20.glGetUniformLocation(program, "uSTMatrix")
 
+            // Dedicated HandlerThread ensures onFrameAvailable fires reliably when running on Dispatchers.IO (no Looper)
+            callbackThread = HandlerThread("MediaCompressorSurface").apply { start() }
+            callbackHandler = Handler(callbackThread.looper)
+
             surfaceTexture = SurfaceTexture(textureId)
-            surfaceTexture.setOnFrameAvailableListener(this)
+            surfaceTexture.setOnFrameAvailableListener(this, callbackHandler)
             surface = Surface(surfaceTexture)
         }
 
@@ -872,9 +633,14 @@ object MediaCompressor {
 
         fun awaitNewImage() {
             synchronized(frameSync) {
-                while (!frameAvailable) {
-                    frameSync.wait(2500L)
-                    if (!frameAvailable) break
+                var remainingMs = 2500L
+                val deadline = System.currentTimeMillis() + remainingMs
+                while (!frameAvailable && remainingMs > 0L) {
+                    frameSync.wait(remainingMs)
+                    remainingMs = deadline - System.currentTimeMillis()
+                }
+                if (!frameAvailable) {
+                    throw RuntimeException("Timed out waiting for decoded video frame")
                 }
                 frameAvailable = false
             }
@@ -902,8 +668,10 @@ object MediaCompressor {
         }
 
         fun release() {
-            surface.release()
-            surfaceTexture.release()
+            runCatching { surfaceTexture.setOnFrameAvailableListener(null) }
+            runCatching { surface.release() }
+            runCatching { surfaceTexture.release() }
+            runCatching { callbackThread.quitSafely() }
             GLES20.glDeleteProgram(program)
             GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
         }

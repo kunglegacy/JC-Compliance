@@ -1,8 +1,10 @@
 package com.example.ui.screens.account
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,21 +52,33 @@ import com.example.ui.components.GlowingPrimaryButton
 import com.example.ui.components.MicroLabel
 import com.example.ui.components.SubScreenTopRow
 import com.example.ui.components.glassFieldColors
+import com.example.ui.theme.ComplianceTheme
 
 @Composable
 fun ChangePasswordScreen(
     isLoading: Boolean,
+    mySecretQuestion: String = "",
+    hasSecretQuestion: Boolean = false,
+    onChangePasswordWithSecret: (secretAnswer: String, newPass: String, confirm: String, onSuccess: () -> Unit) -> Unit,
     onChangePassword: (current: String, newPass: String, confirm: String, onSuccess: () -> Unit) -> Unit,
+    onSaveSecretQuestion: (question: String, answer: String, currentPassword: String, onSuccess: () -> Unit) -> Unit,
     onForgotPassword: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
 
+    val ext = ComplianceTheme.extended
+    var useSecretMode by remember { mutableStateOf(true) }
+    var secretAnswer by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var showCurrent by remember { mutableStateOf(false) }
     var showNew by remember { mutableStateOf(false) }
+
+    var sqQuestion by remember(mySecretQuestion) { mutableStateOf(mySecretQuestion) }
+    var sqAnswer by remember { mutableStateOf("") }
+    var sqCurrentPass by remember { mutableStateOf("") }
 
     AtmosphericGlassBackground {
         Column(
@@ -73,8 +89,8 @@ fun ChangePasswordScreen(
                 .imePadding()
         ) {
             SubScreenTopRow(
-                title = "Change Password",
-                subtitle = "Update account credentials",
+                title = "Password & Secret Key",
+                subtitle = "Shared with JC-BEST Appraisal",
                 onBack = onBack
             )
 
@@ -93,29 +109,86 @@ fun ChangePasswordScreen(
                     GlassIconHalo(icon = Icons.Default.Key, tint = MaterialTheme.colorScheme.primary)
 
                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 26.dp, contentPadding = 18.dp) {
-                        MicroLabel("Verify & Update")
+                        MicroLabel("Reset / Change Password")
                         Spacer(Modifier.height(10.dp))
 
-                        OutlinedTextField(
-                            value = currentPassword,
-                            onValueChange = { currentPassword = it },
-                            label = { Text("Current / Old Password") },
-                            trailingIcon = {
-                                IconButton(onClick = { showCurrent = !showCurrent }) {
-                                    Icon(
-                                        if (showCurrent) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = "Toggle visibility"
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(true to "Secret Key", false to "Current Password").forEach { (isSecret, label) ->
+                                val selected = useSecretMode == isSecret
+                                Surface(
+                                    onClick = { useSecretMode = isSecret },
+                                    shape = CircleShape,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else ext.glassBottom,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else ext.glassRimEnd
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
                                     )
                                 }
-                            },
-                            visualTransformation = if (showCurrent) VisualTransformation.None else PasswordVisualTransformation(),
-                            singleLine = true,
-                            colors = glassFieldColors(),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("change_pw_current_input")
-                        )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        if (useSecretMode) {
+                            Surface(
+                                color = ext.glassBottom,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, ext.glassRimEnd),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    MicroLabel(if (hasSecretQuestion) "Appraisal Secret Question" else "Not Configured")
+                                    Text(
+                                        text = if (hasSecretQuestion) mySecretQuestion else "Configure your Secret Key in the card below first.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            if (hasSecretQuestion) {
+                                Spacer(Modifier.height(12.dp))
+                                OutlinedTextField(
+                                    value = secretAnswer,
+                                    onValueChange = { secretAnswer = it },
+                                    label = { Text("Secret Answer") },
+                                    singleLine = true,
+                                    colors = glassFieldColors(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = currentPassword,
+                                onValueChange = { currentPassword = it },
+                                label = { Text("Current / Old Password") },
+                                trailingIcon = {
+                                    IconButton(onClick = { showCurrent = !showCurrent }) {
+                                        Icon(
+                                            if (showCurrent) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = "Toggle visibility"
+                                        )
+                                    }
+                                },
+                                visualTransformation = if (showCurrent) VisualTransformation.None else PasswordVisualTransformation(),
+                                singleLine = true,
+                                colors = glassFieldColors(),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("change_pw_current_input")
+                            )
+                        }
 
                         Spacer(Modifier.height(12.dp))
 
@@ -159,10 +232,18 @@ fun ChangePasswordScreen(
 
                         GlowingPrimaryButton(
                             onClick = {
-                                onChangePassword(currentPassword, newPassword, confirmPassword) {
-                                    currentPassword = ""
-                                    newPassword = ""
-                                    confirmPassword = ""
+                                if (useSecretMode) {
+                                    onChangePasswordWithSecret(secretAnswer, newPassword, confirmPassword) {
+                                        secretAnswer = ""
+                                        newPassword = ""
+                                        confirmPassword = ""
+                                    }
+                                } else {
+                                    onChangePassword(currentPassword, newPassword, confirmPassword) {
+                                        currentPassword = ""
+                                        newPassword = ""
+                                        confirmPassword = ""
+                                    }
                                 }
                             },
                             enabled = !isLoading,
@@ -186,17 +267,78 @@ fun ChangePasswordScreen(
                         }
                     }
 
+                    // Set / Update Shared Appraisal Secret Key Card
+                    GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 26.dp, contentPadding = 18.dp) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            MicroLabel(if (hasSecretQuestion) "Update Shared Secret Key" else "Set Shared Secret Key")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = sqQuestion,
+                            onValueChange = { sqQuestion = it },
+                            label = { Text("Secret Question") },
+                            singleLine = true,
+                            colors = glassFieldColors(),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = sqAnswer,
+                            onValueChange = { sqAnswer = it },
+                            label = { Text("Secret Answer") },
+                            singleLine = true,
+                            colors = glassFieldColors(),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (hasSecretQuestion) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = sqCurrentPass,
+                                onValueChange = { sqCurrentPass = it },
+                                label = { Text("Current Password (to confirm)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                colors = glassFieldColors(),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        OutlinedButton(
+                            onClick = {
+                                onSaveSecretQuestion(sqQuestion, sqAnswer, sqCurrentPass) {
+                                    sqAnswer = ""
+                                    sqCurrentPass = ""
+                                }
+                            },
+                            enabled = !isLoading,
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Text(
+                                if (hasSecretQuestion) "Update Secret Key" else "Save Secret Key",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 26.dp, contentPadding = 18.dp) {
                         MicroLabel("Account Recovery")
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Forgot your current password?",
+                            text = "Forgot your password?",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Proceed to Password Reset to request an email recovery link or contact a Compliance Officer.",
+                            text = "Open Secret Key Recovery to reset your password across both Compliance and Appraisal.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -209,7 +351,7 @@ fun ChangePasswordScreen(
                                 .height(48.dp)
                                 .testTag("change_pw_forgot_button")
                         ) {
-                            Text("Forgot Password? Reset Options", fontWeight = FontWeight.Bold)
+                            Text("Reset via Secret Key", fontWeight = FontWeight.Bold)
                         }
                     }
                     Spacer(Modifier.height(16.dp))

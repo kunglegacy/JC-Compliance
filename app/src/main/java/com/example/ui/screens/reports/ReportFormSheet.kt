@@ -1,19 +1,15 @@
 package com.example.ui.screens.reports
 
 import android.Manifest
-import android.app.DatePickerDialog
+import android.content.Context
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +17,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -32,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,32 +35,28 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -73,10 +65,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,10 +74,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -97,96 +85,83 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil.compose.AsyncImage
 import com.example.data.local.AcademicWeekEngine
 import com.example.data.local.ComplianceAutoFillEngine
 import com.example.data.local.ComplianceTaxonomy
 import com.example.data.model.Classroom
 import com.example.data.model.ComplianceCheck
 import com.example.data.model.ComplianceDivision
+import com.example.domain.OperationNameSuggester
 import com.example.data.model.ComplianceReport
-import com.example.data.model.DraftMediaItem
 import com.example.data.model.GroupReportMember
-import com.example.data.model.MediaUploadLimits
 import com.example.data.model.OfflineDraft
-import com.example.data.model.ReportEvidenceAttachment
-import com.example.data.model.ReportFormDraft
-import com.example.data.model.ReportFormMode
 import com.example.data.model.StaffMember
 import com.example.data.model.SubjectItem
-import com.example.domain.BackgroundExecutionHelper
-import com.example.domain.GroupReportHelpers
-import com.example.domain.MediaCompressor
+import com.example.data.remote.EvidenceMimeResolver
 import com.example.ui.components.GlowingPrimaryButton
 import com.example.ui.components.MicroLabel
 import com.example.ui.components.PreSubmitAuditSheet
-import com.example.ui.components.VideoFrameThumbnail
-import com.example.ui.components.complianceGlassCard
 import com.example.ui.components.glassFieldColors
 import com.example.ui.theme.ComplianceTheme
-import com.example.ui.theme.LocalCompliancePalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Calendar
-import java.util.Locale
+import java.io.FileOutputStream
+
+private suspend fun stagePickedUriToCache(
+    context: Context,
+    uri: Uri,
+    hintCategory: String? = null
+): Triple<File, String, String>? = withContext(Dispatchers.IO) {
+    runCatching {
+        val rawMime = context.contentResolver.getType(uri)
+        val rawName = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx) else null
+                } else null
+            } ?: uri.lastPathSegment ?: "evidence_${System.currentTimeMillis()}"
+
+        val resolved = EvidenceMimeResolver.resolve(rawName, rawMime, hintCategory)
+        val safeBase = rawName.substringBeforeLast('.')
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .take(32)
+            .ifBlank { "evidence" }
+        val finalName = "$safeBase.${resolved.extension}"
+        val dir = File(context.cacheDir, "picked_evidence").apply { if (!exists()) mkdirs() }
+        val dest = File(dir, "${System.currentTimeMillis()}_$finalName")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest).use { output -> input.copyTo(output) }
+        }
+        if (dest.exists() && dest.length() > 0L) Triple(dest, finalName, resolved.category) else null
+    }.getOrNull()
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReportFormSheet(
     editingReport: ComplianceReport?,
     sourceDraft: OfflineDraft?,
-    formMode: ReportFormMode = ReportFormMode.STANDARD,
-    isOnline: Boolean = true,
     staffList: List<StaffMember>,
     classes: List<Classroom>,
     subjects: List<SubjectItem>,
     customChecks: List<ComplianceCheck>,
+    historicalReports: List<ComplianceReport> = emptyList(),
     autoFillEnabled: Boolean,
     isLoading: Boolean,
     onAddCustomCheck: (ComplianceDivision, String, String) -> Unit,
+    onSaveAsDraft: ((title: String, notes: String, file: File?, uri: Uri?, mediaType: String, mediaName: String?) -> Unit)? = null,
     onDismiss: () -> Unit,
-    preselectedDraftMedia: List<DraftMediaItem> = emptyList(),
-    compressionProgress: Float? = null,
-    compressionLabel: String? = null,
-    onWillLaunchExternalPicker: () -> Unit = {},
-    initialDraft: ReportFormDraft? = null,
-    onDraftChanged: (ReportFormDraft) -> Unit = {},
-    onClearDraft: () -> Unit = {},
-    onSaveToOfflineDraft: (draft: ReportFormDraft, attachments: List<ReportEvidenceAttachment>) -> Unit = { _, _ -> },
-    onStageMediaFile: suspend (File) -> String? = { it.absolutePath },
-    onStageMediaUri: suspend (Uri) -> Pair<String, String>? = { null },
-    onResolveSignedUrl: suspend (String) -> Result<String> = { Result.failure(Exception("Unavailable")) },
-    onMediaLimitError: (String) -> Unit = {},
-    feedbackMessage: String? = null,
-    isErrorFeedback: Boolean = false,
-    onClearFeedback: () -> Unit = {},
-    onQueueOfflineAutoSubmit: (
-        division: ComplianceDivision,
-        targetType: String,
-        staff: StaffMember?,
-        classroom: Classroom?,
-        subject: SubjectItem?,
-        operationScope: String,
-        specificSubjectText: String,
-        assignedLocation: String,
-        check: ComplianceCheck?,
-        incidentDate: String,
-        exceptionText: String,
-        effectText: String,
-        attachments: List<ReportEvidenceAttachment>,
-        cleanDraftMedia: Boolean,
-        isGroupReport: Boolean,
-        groupMembers: List<GroupReportMember>
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onSubmit: (
         division: ComplianceDivision,
         targetType: String,
         staff: StaffMember?,
         classroom: Classroom?,
         subject: SubjectItem?,
+        isGroupReport: Boolean,
+        groupMembers: List<GroupReportMember>,
         operationScope: String,
         specificSubjectText: String,
         assignedLocation: String,
@@ -194,511 +169,197 @@ fun ReportFormSheet(
         incidentDate: String,
         exceptionText: String,
         effectText: String,
-        attachments: List<ReportEvidenceAttachment>,
-        cleanDraftMedia: Boolean,
-        isGroupReport: Boolean,
-        groupMembers: List<GroupReportMember>
+        localFile: File?,
+        pickedUri: Uri?,
+        evidenceType: String,
+        evidenceName: String?,
+        cleanDraftMedia: Boolean
     ) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val ext = ComplianceTheme.extended
-    val p = LocalCompliancePalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val coroutineScope = rememberCoroutineScope()
-
-    val isDraftFormMode = formMode == ReportFormMode.OFFLINE_DRAFT && editingReport == null
-    val draftToRestore = when {
-        editingReport != null -> null
-        sourceDraft?.formDraft != null -> sourceDraft.formDraft
-        sourceDraft != null -> null
-        formMode == ReportFormMode.STANDARD -> initialDraft
-        else -> null
-    }
-    var userTouched by remember { mutableStateOf(false) }
-    var hasSubmitted by remember { mutableStateOf(false) }
 
     var division by remember {
         mutableStateOf(
-            ComplianceDivision.fromAny(editingReport?.division ?: draftToRestore?.divisionKey)
-                ?: ComplianceDivision.ACADEMIC
+            ComplianceDivision.fromAny(editingReport?.division) ?: ComplianceDivision.ACADEMIC
         )
-    }
-    var isGroupReport by remember {
-        mutableStateOf(
-            (editingReport?.isGroupReport ?: draftToRestore?.isGroupReport ?: false) &&
-                division == ComplianceDivision.ACADEMIC
-        )
-    }
-    var groupMembers by remember {
-        mutableStateOf(
-            when {
-                editingReport?.groupMembers?.isNotEmpty() == true -> editingReport.groupMembers
-                draftToRestore?.groupMembers?.isNotEmpty() == true -> draftToRestore.groupMembers
-                else -> emptyList()
-            }
-        )
-    }
-    var departmentFilter by remember {
-        mutableStateOf(draftToRestore?.departmentFilter ?: "All Departments")
     }
     var targetType by remember {
         mutableStateOf(
             editingReport?.targetType
-                ?: draftToRestore?.targetType
-                ?: if (division == ComplianceDivision.CDS || division == ComplianceDivision.OPERATIONS || isGroupReport) "division" else "staff"
+                ?: if (division == ComplianceDivision.CDS || division == ComplianceDivision.OPERATIONS) "division" else "staff"
         )
     }
-    var classTierFilter by remember {
-        mutableStateOf(draftToRestore?.classTierFilter ?: "All Tiers")
-    }
-    var staffSearch by remember {
-        mutableStateOf(draftToRestore?.staffSearch ?: "")
-    }
+    var isGroupReport by remember { mutableStateOf(editingReport?.isGroupReport ?: false) }
+    var groupMembers by remember { mutableStateOf(editingReport?.groupMembers.orEmpty()) }
+
+    var classTierFilter by remember { mutableStateOf("All Tiers") }
+    var staffSearch by remember { mutableStateOf("") }
     var selectedStaff by remember {
         mutableStateOf(
             editingReport?.staffId?.let { id -> staffList.firstOrNull { it.id == id } }
                 ?: editingReport?.staffName?.let { n -> staffList.firstOrNull { it.name.equals(n, true) } }
-                ?: draftToRestore?.staffId?.let { id -> staffList.firstOrNull { it.id == id } }
-                ?: draftToRestore?.staffCode?.let { code -> staffList.firstOrNull { it.staffCode.equals(code, true) } }
-                ?: draftToRestore?.staffName?.let { n -> staffList.firstOrNull { it.name.equals(n, true) } }
         )
     }
     var selectedClass by remember {
         mutableStateOf(
-            when {
-                editingReport?.classId.equals("NONE", true) || editingReport?.className.equals("None", true) ->
-                    ComplianceTaxonomy.noneClassroom
-                draftToRestore?.classId.equals("NONE", true) || draftToRestore?.className.equals("None", true) ->
-                    ComplianceTaxonomy.noneClassroom
-                else -> editingReport?.classId?.let { id -> classes.firstOrNull { it.id == id } }
-                    ?: editingReport?.className?.let { n -> classes.firstOrNull { it.name.equals(n, true) } }
-                    ?: draftToRestore?.classId?.let { id -> classes.firstOrNull { it.id == id } }
-                    ?: draftToRestore?.className?.let { n -> classes.firstOrNull { it.name.equals(n, true) } }
-            }
+            editingReport?.classId?.let { id -> classes.firstOrNull { it.id == id } }
+                ?: editingReport?.className?.let { n -> classes.firstOrNull { it.name.equals(n, true) } }
         )
     }
     var selectedSubject by remember {
         mutableStateOf(
             editingReport?.subjectId?.let { id -> subjects.firstOrNull { it.id == id } }
                 ?: editingReport?.subject?.let { n -> subjects.firstOrNull { it.name.equals(n, true) } }
-                ?: draftToRestore?.subjectId?.let { id -> subjects.firstOrNull { it.id == id } }
-                ?: draftToRestore?.subjectName?.let { n -> subjects.firstOrNull { it.name.equals(n, true) } }
         )
     }
 
     var operationScope by remember {
-        mutableStateOf(editingReport?.category ?: draftToRestore?.operationScope ?: "Maintenance")
-    }
-    var selectedBus by remember {
-        mutableStateOf(draftToRestore?.selectedBus ?: "Bus 1")
-    }
-    var opPersonOrLocation by remember {
-        mutableStateOf(editingReport?.assignedLocation ?: draftToRestore?.opPersonOrLocation.orEmpty())
-    }
-    var studentNamesArm by remember {
-        mutableStateOf(draftToRestore?.studentNamesArm.orEmpty())
-    }
-    var incidentDate by remember {
         mutableStateOf(
-            editingReport?.incidentDate
-                ?: sourceDraft?.incidentDate?.takeIf { it.isNotBlank() }
-                ?: draftToRestore?.incidentDate?.takeIf { it.isNotBlank() }
-                ?: AcademicWeekEngine.todayIso()
+            editingReport?.category?.takeIf { it in ComplianceTaxonomy.operationSubScopes } ?: "Maintenance"
         )
+    }
+    var selectedBus by remember { mutableStateOf("Bus 1") }
+    var opPersonOrLocation by remember { mutableStateOf(editingReport?.assignedLocation.orEmpty()) }
+    var showOpSuggestions by remember { mutableStateOf(false) }
+    val opNameHistory = remember(historicalReports, operationScope, division) {
+        if (division == ComplianceDivision.OPERATIONS) {
+            OperationNameSuggester.buildHistory(historicalReports, operationScope)
+        } else {
+            emptyList()
+        }
+    }
+    val opSuggestions = remember(opNameHistory, opPersonOrLocation) {
+        OperationNameSuggester.suggest(opNameHistory, opPersonOrLocation, limit = 6)
+    }
+    var studentNamesArm by remember { mutableStateOf(editingReport?.className.orEmpty()) }
+    var incidentDate by remember {
+        mutableStateOf(editingReport?.incidentDate ?: sourceDraft?.incidentDate ?: AcademicWeekEngine.todayIso())
     }
     var exceptionText by remember {
-        mutableStateOf(
-            editingReport?.exceptionText
-                ?: sourceDraft?.notes?.takeIf { it.isNotBlank() }
-                ?: draftToRestore?.exceptionText.orEmpty()
-        )
+        mutableStateOf(editingReport?.exceptionText ?: sourceDraft?.notes.orEmpty())
     }
-    var effectText by remember {
-        mutableStateOf(editingReport?.effectText ?: draftToRestore?.effectText.orEmpty())
-    }
+    var effectText by remember { mutableStateOf(editingReport?.effectText.orEmpty()) }
+    var formValidationError by remember { mutableStateOf<String?>(null) }
 
     val checks = remember(division, operationScope, customChecks) {
         ComplianceTaxonomy.getApplicableChecks(division, operationScope, customChecks)
     }
-    var selectedCheck by remember(division, operationScope) {
+    var selectedCheck by remember(division, operationScope, checks.size) {
         mutableStateOf(
-            checks.firstOrNull {
-                it.name.equals(editingReport?.complianceCheck, true) ||
-                    it.id == editingReport?.checkId ||
-                    (draftToRestore != null && (it.id == draftToRestore.checkId || it.name.equals(draftToRestore.checkName, true)))
-            } ?: checks.firstOrNull()
+            checks.firstOrNull { it.name.equals(editingReport?.complianceCheck, true) || it.id == editingReport?.checkId }
+                ?: checks.firstOrNull()
         )
     }
 
     var showStaffMenu by remember { mutableStateOf(false) }
     var showClassMenu by remember { mutableStateOf(false) }
     var showSubjectMenu by remember { mutableStateOf(false) }
+    var classSearchQuery by remember { mutableStateOf("") }
+    var subjectSearchQuery by remember { mutableStateOf("") }
     var showCheckMenu by remember { mutableStateOf(false) }
+    var checkSearchQuery by remember { mutableStateOf("") }
     var showBusMenu by remember { mutableStateOf(false) }
-    var showGroupClassDialog by remember { mutableStateOf(false) }
-    var showGroupSubjectDialog by remember { mutableStateOf(false) }
     var showCustomCheckDialog by remember { mutableStateOf(false) }
     var showNoEvidenceWarning by remember { mutableStateOf(false) }
-    var showOfflineAutoSubmitConsent by remember { mutableStateOf(false) }
     var cleanDraftMedia by remember { mutableStateOf(true) }
-    var mediaLimitBanner by remember { mutableStateOf<String?>(null) }
-    var localValidationError by remember { mutableStateOf<String?>(null) }
 
-    // Unified evidence attachments for BOTH Create and Edit modes (Max 4 Images, Max 2 Videos)
-    var attachedEvidence by remember(
-        editingReport?.id,
-        sourceDraft?.id,
-        preselectedDraftMedia,
-        draftToRestore?.updatedAtMillis
-    ) {
-        val initial = buildList {
-            if (editingReport != null) {
-                val urls = editingReport.evidenceUrls.ifEmpty {
-                    listOfNotNull(editingReport.evidenceUrl?.takeIf { it.isNotBlank() && editingReport.evidenceType != "none" })
-                }
-                urls.forEachIndexed { idx, path ->
-                    val type = editingReport.evidenceTypes.getOrNull(idx)?.takeIf { it.isNotBlank() && it != "none" }
-                        ?: editingReport.evidenceType.takeIf { it.isNotBlank() && it != "none" }
-                        ?: "image"
-                    add(
-                        ReportEvidenceAttachment(
-                            id = "cloud_${editingReport.id}_$idx",
-                            pathOrUri = path,
-                            mediaType = type,
-                            displayName = path.substringAfterLast('/').ifBlank { "Cloud ${type.replaceFirstChar { c -> c.uppercase() }} #${idx + 1}" },
-                            isExistingCloud = true
-                        )
-                    )
-                }
-            } else {
-                val draftItems = when {
-                    preselectedDraftMedia.isNotEmpty() -> preselectedDraftMedia
-                    sourceDraft != null && sourceDraft.mediaItems.isNotEmpty() -> sourceDraft.mediaItems
-                    !sourceDraft?.mediaPath.isNullOrBlank() -> listOf(
-                        DraftMediaItem(
-                            id = "src_${sourceDraft!!.id}",
-                            pathOrUri = sourceDraft.mediaPath!!,
-                            mediaType = sourceDraft.mediaType.ifBlank { "image" },
-                            capturedAtLabel = sourceDraft.mediaName ?: "Draft media"
-                        )
-                    )
-                    draftToRestore?.selectedDraftMedia?.isNotEmpty() == true -> draftToRestore.selectedDraftMedia
-                    !draftToRestore?.localMediaPath.isNullOrBlank() -> listOf(
-                        DraftMediaItem(
-                            id = "restored_${draftToRestore!!.updatedAtMillis}",
-                            pathOrUri = draftToRestore.localMediaPath!!,
-                            mediaType = draftToRestore.evidenceType.takeIf { it != "none" } ?: "image",
-                            capturedAtLabel = draftToRestore.evidenceName ?: "Restored media"
-                        )
-                    )
-                    else -> emptyList()
-                }
-                draftItems.forEachIndexed { idx, dm ->
-                    val name = if (dm.pathOrUri.startsWith("/")) {
-                        File(dm.pathOrUri).name.ifBlank { dm.capturedAtLabel }
-                    } else {
-                        dm.capturedAtLabel.ifBlank { "Attachment #${idx + 1}" }
-                    }
-                    add(
-                        ReportEvidenceAttachment(
-                            id = dm.id,
-                            pathOrUri = dm.pathOrUri,
-                            mediaType = dm.mediaType.ifBlank { "image" },
-                            displayName = name,
-                            isExistingCloud = false,
-                            alreadyCompressed = dm.alreadyCompressed
-                        )
-                    )
-                }
-            }
-        }
-        mutableStateOf(initial)
-    }
-
-    val currentImageCount = remember(attachedEvidence) {
-        attachedEvidence.count { it.mediaType.equals("image", ignoreCase = true) }
-    }
-    val currentVideoCount = remember(attachedEvidence) {
-        attachedEvidence.count { it.mediaType.equals("video", ignoreCase = true) }
-    }
-
-    fun launchAttachmentOptimization(
-        itemId: String,
-        sourcePathOrUri: String,
-        mediaType: String
-    ) {
-        if (!mediaType.equals("image", ignoreCase = true) && !mediaType.equals("video", ignoreCase = true)) {
-            return
-        }
-        coroutineScope.launch {
-            val res = MediaCompressor.optimizeAttachmentMedia(
-                context = context,
-                pathOrUri = sourcePathOrUri,
-                mediaType = mediaType
-            )
-            val result = res.getOrNull()
-            if (result != null) {
-                val finalPath = if (!result.skipped && result.file.exists() && result.file.absolutePath != sourcePathOrUri) {
-                    val staged = onStageMediaFile(result.file)
-                    val stagedFile = staged?.let(::File)?.takeIf { it.exists() }
-                    if (stagedFile != null) {
-                        runCatching { result.file.delete() }
-                        stagedFile.absolutePath
-                    } else {
-                        result.file.absolutePath
-                    }
-                } else {
-                    sourcePathOrUri
-                }
-                val persistedThumbPath = result.thumbnailFile?.takeIf { it.exists() }?.let { tf ->
-                    val stagedThumb = onStageMediaFile(tf)
-                    val stagedThumbFile = stagedThumb?.let(::File)?.takeIf { it.exists() }
-                    if (stagedThumbFile != null) {
-                        runCatching { tf.delete() }
-                        stagedThumbFile.absolutePath
-                    } else {
-                        tf.absolutePath
-                    }
-                }
-                attachedEvidence = attachedEvidence.map { current ->
-                    if (current.id == itemId) {
-                        current.copy(
-                            pathOrUri = finalPath,
-                            displayName = if (finalPath.startsWith("/")) File(finalPath).name.ifBlank { current.displayName } else current.displayName,
-                            alreadyCompressed = true,
-                            originalBytes = result.originalBytes,
-                            compressedBytes = result.compressedBytes,
-                            reductionPercent = result.reductionPercent,
-                            isOptimizing = false,
-                            thumbnailPath = persistedThumbPath ?: current.thumbnailPath
-                        )
-                    } else {
-                        current
-                    }
-                }
-                userTouched = true
-            } else {
-                attachedEvidence = attachedEvidence.map { current ->
-                    if (current.id == itemId) current.copy(isOptimizing = false) else current
-                }
-            }
-        }
-    }
-
-    fun tryAppendAttachment(item: ReportEvidenceAttachment): Boolean {
-        if (item.mediaType.equals("image", ignoreCase = true) && currentImageCount >= MediaUploadLimits.MAX_IMAGES_PER_REPORT) {
-            val msg = "Limit reached: maximum ${MediaUploadLimits.MAX_IMAGES_PER_REPORT} images allowed per exception."
-            mediaLimitBanner = msg
-            onMediaLimitError(msg)
-            return false
-        }
-        if (item.mediaType.equals("video", ignoreCase = true) && currentVideoCount >= MediaUploadLimits.MAX_VIDEOS_PER_REPORT) {
-            val msg = "Limit reached: maximum ${MediaUploadLimits.MAX_VIDEOS_PER_REPORT} videos allowed per exception."
-            mediaLimitBanner = msg
-            onMediaLimitError(msg)
-            return false
-        }
-        if (attachedEvidence.any { it.pathOrUri == item.pathOrUri }) {
-            return true
-        }
-        mediaLimitBanner = null
-        attachedEvidence = attachedEvidence + item
-        userTouched = true
-        return true
-    }
-
-    fun buildSnapshotDraft(): ReportFormDraft {
-        val syncedDraftMedia = attachedEvidence
-            .filterNot { it.isExistingCloud }
-            .map {
-                DraftMediaItem(
-                    id = it.id,
-                    pathOrUri = it.pathOrUri,
-                    mediaType = it.mediaType,
-                    capturedAtLabel = it.displayName,
-                    alreadyCompressed = it.alreadyCompressed
-                )
-            }
-        val groupActive = division == ComplianceDivision.ACADEMIC && isGroupReport
-        return ReportFormDraft(
-            divisionKey = division.key,
-            targetType = if (groupActive) "division" else targetType,
-            classTierFilter = classTierFilter,
-            staffSearch = staffSearch,
-            staffId = if (groupActive) null else selectedStaff?.id,
-            staffCode = if (groupActive) "GROUP (${groupMembers.size})" else selectedStaff?.staffCode,
-            staffName = if (groupActive) groupMembers.joinToString(", ") { it.staffName } else selectedStaff?.name,
-            classId = if (groupActive) null else selectedClass?.id,
-            className = if (groupActive) groupMembers.joinToString(", ") { it.className.ifBlank { "None" } } else selectedClass?.name,
-            subjectId = if (groupActive) null else selectedSubject?.id,
-            subjectName = if (groupActive) groupMembers.joinToString(", ") { it.subjectName.ifBlank { "—" } } else selectedSubject?.name,
-            operationScope = operationScope,
-            selectedBus = selectedBus,
-            opPersonOrLocation = opPersonOrLocation,
-            studentNamesArm = studentNamesArm,
-            checkId = selectedCheck?.id,
-            checkName = selectedCheck?.name,
-            incidentDate = incidentDate,
-            exceptionText = exceptionText,
-            effectText = effectText,
-            sourceDraftId = sourceDraft?.id ?: draftToRestore?.sourceDraftId,
-            selectedDraftMedia = syncedDraftMedia,
-            localMediaPath = syncedDraftMedia.firstOrNull()?.pathOrUri,
-            evidenceType = syncedDraftMedia.firstOrNull()?.mediaType ?: "none",
-            evidenceName = when {
-                syncedDraftMedia.isEmpty() -> null
-                syncedDraftMedia.size == 1 -> syncedDraftMedia.first().capturedAtLabel
-                else -> "${syncedDraftMedia.size} items"
-            },
-            hasUserEdited = true,
-            updatedAtMillis = System.currentTimeMillis(),
-            isGroupReport = groupActive,
-            groupMembers = if (groupActive) groupMembers else emptyList(),
-            departmentFilter = departmentFilter
+    // Media attachments — handle both local file paths and content:// URIs from drafts
+    var localMediaFile by remember {
+        mutableStateOf(
+            sourceDraft?.mediaPath
+                ?.takeIf { !it.startsWith("content://", true) }
+                ?.removePrefix("file://")
+                ?.let { File(it) }
+                ?.takeIf { it.exists() }
         )
     }
-
-    // Live auto-save composer draft ONLY in standard report composer mode
-    LaunchedEffect(
-        isDraftFormMode,
-        userTouched,
-        hasSubmitted,
-        division, targetType, classTierFilter, staffSearch,
-        selectedStaff, selectedClass, selectedSubject,
-        isGroupReport, groupMembers, departmentFilter,
-        operationScope, selectedBus, opPersonOrLocation, studentNamesArm,
-        selectedCheck, incidentDate, exceptionText, effectText,
-        attachedEvidence
-    ) {
-        if (editingReport == null && !isDraftFormMode && userTouched && !hasSubmitted) {
-            onDraftChanged(buildSnapshotDraft())
-        }
+    var pickedMediaUri by remember {
+        mutableStateOf(
+            sourceDraft?.mediaPath
+                ?.takeIf { it.startsWith("content://", true) }
+                ?.let { Uri.parse(it) }
+        )
     }
+    var evidenceType by remember {
+        mutableStateOf(editingReport?.evidenceType ?: sourceDraft?.mediaType ?: "none")
+    }
+    var evidenceName by remember {
+        mutableStateOf(editingReport?.evidenceName ?: sourceDraft?.mediaName)
+    }
+    var isStagingMedia by remember { mutableStateOf(false) }
 
     var pendingPhotoFile by remember { mutableStateOf<File?>(null) }
     var pendingVideoFile by remember { mutableStateOf<File?>(null) }
-    var pendingCameraAction by remember { mutableStateOf<String?>(null) }
+    var pendingCamMode by remember { mutableStateOf("photo") }
 
     val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val f = pendingPhotoFile
         pendingPhotoFile = null
-        if (ok && f != null && f.exists()) {
-            coroutineScope.launch {
-                val staged = onStageMediaFile(f)
-                val finalPath = staged?.let(::File)?.takeIf { it.exists() }?.absolutePath ?: f.absolutePath
-                val attId = "photo_${System.currentTimeMillis()}"
-                val appended = tryAppendAttachment(
-                    ReportEvidenceAttachment(
-                        id = attId,
-                        pathOrUri = finalPath,
-                        mediaType = "image",
-                        displayName = f.name,
-                        isExistingCloud = false,
-                        isOptimizing = true
-                    )
-                )
-                if (appended) {
-                    launchAttachmentOptimization(attId, finalPath, "image")
-                }
-            }
+        if (ok && f != null && f.exists() && f.length() > 0L) {
+            localMediaFile = f
+            pickedMediaUri = null
+            evidenceType = "image"
+            evidenceName = f.name
+            formValidationError = null
         }
     }
 
     val captureVideoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok ->
         val f = pendingVideoFile
         pendingVideoFile = null
-        if (ok && f != null && f.exists()) {
-            coroutineScope.launch {
-                val staged = onStageMediaFile(f)
-                val finalPath = staged?.let(::File)?.takeIf { it.exists() }?.absolutePath ?: f.absolutePath
-                val attId = "video_${System.currentTimeMillis()}"
-                val appended = tryAppendAttachment(
-                    ReportEvidenceAttachment(
-                        id = attId,
-                        pathOrUri = finalPath,
-                        mediaType = "video",
-                        displayName = f.name,
-                        isExistingCloud = false,
-                        isOptimizing = true
-                    )
-                )
-                if (appended) {
-                    launchAttachmentOptimization(attId, finalPath, "video")
-                }
-            }
+        if (ok && f != null && f.exists() && f.length() > 0L) {
+            localMediaFile = f
+            pickedMediaUri = null
+            evidenceType = "video"
+            evidenceName = f.name
+            formValidationError = null
         }
     }
 
-    val mediaPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(6)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            coroutineScope.launch {
-                var imgTotal = attachedEvidence.count { it.mediaType.equals("image", true) }
-                var vidTotal = attachedEvidence.count { it.mediaType.equals("video", true) }
-                val added = mutableListOf<ReportEvidenceAttachment>()
-                var hitLimitMsg: String? = null
-
-                for (uri in uris) {
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            isStagingMedia = true
+            scope.launch {
+                val staged = stagePickedUriToCache(context, uri, null)
+                if (staged != null) {
+                    localMediaFile = staged.first
+                    pickedMediaUri = null
+                    evidenceName = staged.second
+                    evidenceType = staged.third
+                } else {
                     val mime = context.contentResolver.getType(uri).orEmpty()
-                    val detectedType = if (mime.startsWith("video/")) "video" else "image"
-                    if (detectedType == "image" && imgTotal >= MediaUploadLimits.MAX_IMAGES_PER_REPORT) {
-                        hitLimitMsg = "Max ${MediaUploadLimits.MAX_IMAGES_PER_REPORT} images allowed per exception (extra photos skipped)."
-                        continue
-                    }
-                    if (detectedType == "video" && vidTotal >= MediaUploadLimits.MAX_VIDEOS_PER_REPORT) {
-                        hitLimitMsg = "Max ${MediaUploadLimits.MAX_VIDEOS_PER_REPORT} videos allowed per exception (extra videos skipped)."
-                        continue
-                    }
-                    val stagedPair = onStageMediaUri(uri)
-                    val pathOrUri = stagedPair?.first ?: uri.toString()
-                    val name = stagedPair?.second ?: uri.lastPathSegment ?: "Picked $detectedType"
-                    if (attachedEvidence.none { it.pathOrUri == pathOrUri } && added.none { it.pathOrUri == pathOrUri }) {
-                        added.add(
-                            ReportEvidenceAttachment(
-                                id = "pick_${System.currentTimeMillis()}_${uri.hashCode()}",
-                                pathOrUri = pathOrUri,
-                                mediaType = detectedType,
-                                displayName = name,
-                                isExistingCloud = false,
-                                isOptimizing = true
-                            )
-                        )
-                        if (detectedType == "image") imgTotal++ else vidTotal++
-                    }
+                    pickedMediaUri = uri
+                    localMediaFile = null
+                    evidenceType = if (mime.startsWith("video/")) "video" else "image"
+                    evidenceName = uri.lastPathSegment ?: "Picked media"
                 }
-                if (added.isNotEmpty()) {
-                    attachedEvidence = attachedEvidence + added
-                    userTouched = true
-                    added.forEach { addedItem ->
-                        launchAttachmentOptimization(addedItem.id, addedItem.pathOrUri, addedItem.mediaType)
-                    }
-                }
-                if (hitLimitMsg != null) {
-                    mediaLimitBanner = hitLimitMsg
-                    onMediaLimitError(hitLimitMsg)
-                } else if (added.isNotEmpty()) {
-                    mediaLimitBanner = null
-                }
+                isStagingMedia = false
+                formValidationError = null
             }
         }
     }
 
     val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            coroutineScope.launch {
-                val stagedPair = onStageMediaUri(uri)
-                val pathOrUri = stagedPair?.first ?: uri.toString()
-                val name = stagedPair?.second ?: uri.lastPathSegment ?: "Attached document"
-                tryAppendAttachment(
-                    ReportEvidenceAttachment(
-                        id = "doc_${System.currentTimeMillis()}",
-                        pathOrUri = pathOrUri,
-                        mediaType = "document",
-                        displayName = name,
-                        isExistingCloud = false
-                    )
-                )
+            isStagingMedia = true
+            scope.launch {
+                val staged = stagePickedUriToCache(context, uri, "document")
+                if (staged != null) {
+                    localMediaFile = staged.first
+                    pickedMediaUri = null
+                    evidenceName = staged.second
+                    evidenceType = staged.third
+                } else {
+                    pickedMediaUri = uri
+                    localMediaFile = null
+                    evidenceType = "document"
+                    evidenceName = uri.lastPathSegment ?: "Attached document"
+                }
+                isStagingMedia = false
+                formValidationError = null
             }
         }
     }
@@ -724,6 +385,8 @@ fun ReportFormSheet(
             setAudioSource(MediaRecorder.AudioSource.MIC)
             setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            setAudioEncodingBitRate(96_000)
+            setAudioSamplingRate(44_100)
             setOutputFile(out.absolutePath)
             prepare()
             start()
@@ -741,20 +404,12 @@ fun ReportFormSheet(
         recorder = null
         isRecordingAudio = false
         val f = recordingFile
-        if (f != null && f.exists()) {
-            coroutineScope.launch {
-                val staged = onStageMediaFile(f)
-                val finalPath = staged?.let(::File)?.takeIf { it.exists() }?.absolutePath ?: f.absolutePath
-                tryAppendAttachment(
-                    ReportEvidenceAttachment(
-                        id = "audio_${System.currentTimeMillis()}",
-                        pathOrUri = finalPath,
-                        mediaType = "audio",
-                        displayName = f.name,
-                        isExistingCloud = false
-                    )
-                )
-            }
+        if (f != null && f.exists() && f.length() > 0L) {
+            localMediaFile = f
+            pickedMediaUri = null
+            evidenceType = "audio"
+            evidenceName = f.name
+            formValidationError = null
         }
     }
 
@@ -762,65 +417,46 @@ fun ReportFormSheet(
         if (granted) startAudioRecording()
     }
 
-    fun launchCameraCapture(mode: String) {
-        if (mode == "image" && currentImageCount >= MediaUploadLimits.MAX_IMAGES_PER_REPORT) {
-            val msg = "Maximum ${MediaUploadLimits.MAX_IMAGES_PER_REPORT} images reached."
-            mediaLimitBanner = msg
-            onMediaLimitError(msg)
-            return
-        }
-        if (mode == "video" && currentVideoCount >= MediaUploadLimits.MAX_VIDEOS_PER_REPORT) {
-            val msg = "Maximum ${MediaUploadLimits.MAX_VIDEOS_PER_REPORT} videos reached."
-            mediaLimitBanner = msg
-            onMediaLimitError(msg)
-            return
-        }
-        if (mode == "video") {
-            val f = File(context.cacheDir, "report_video_${System.currentTimeMillis()}.mp4")
-            pendingVideoFile = f
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
-            onWillLaunchExternalPicker()
-            captureVideoLauncher.launch(uri)
-        } else {
-            val f = File(context.cacheDir, "report_photo_${System.currentTimeMillis()}.jpg")
-            pendingPhotoFile = f
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
-            onWillLaunchExternalPicker()
-            takePhotoLauncher.launch(uri)
-        }
-    }
-
     val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val action = pendingCameraAction ?: "image"
-        pendingCameraAction = null
         if (granted) {
-            launchCameraCapture(action)
+            if (pendingCamMode == "video") {
+                val f = File(context.cacheDir, "report_video_${System.currentTimeMillis()}.mp4")
+                pendingVideoFile = f
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                captureVideoLauncher.launch(uri)
+            } else {
+                val f = File(context.cacheDir, "report_photo_${System.currentTimeMillis()}.jpg")
+                pendingPhotoFile = f
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                takePhotoLauncher.launch(uri)
+            }
         }
     }
 
-    fun runAutoFill() {
-        if (!autoFillEnabled) return
-        val groupMode = division == ComplianceDivision.ACADEMIC && isGroupReport && groupMembers.isNotEmpty()
+    val isManualCategory = selectedCheck?.id?.startsWith("custom", ignoreCase = true) == true ||
+        selectedCheck?.id.equals("none-listed", ignoreCase = true)
+
+    fun runAutoFill(force: Boolean = true) {
+        if (isManualCategory) return
+        if (!force && !autoFillEnabled) return
+        val effectiveStaffName = if (division == ComplianceDivision.ACADEMIC && isGroupReport && groupMembers.isNotEmpty()) {
+            groupMembers.joinToString(", ") { it.staffName }
+        } else {
+            selectedStaff?.name.orEmpty()
+        }
+        val effectiveClassName = if (division == ComplianceDivision.ACADEMIC && isGroupReport && groupMembers.isNotEmpty()) {
+            groupMembers.map { it.className }.distinct().joinToString(", ")
+        } else {
+            selectedClass?.name.orEmpty()
+        }
         val res = ComplianceAutoFillEngine.generate(
             division = division,
-            targetType = if (groupMode) "division" else targetType,
+            targetType = targetType,
             checkId = selectedCheck?.id.orEmpty(),
             checkName = selectedCheck?.name.orEmpty(),
-            staffName = if (groupMode) {
-                groupMembers.joinToString(", ") { it.staffName }
-            } else {
-                selectedStaff?.name.orEmpty()
-            },
-            className = if (groupMode) {
-                groupMembers.map { it.className.ifBlank { "None" } }.distinct().joinToString(", ")
-            } else {
-                selectedClass?.name.orEmpty()
-            },
-            subjectName = if (groupMode) {
-                groupMembers.mapNotNull { it.subjectName.takeIf(String::isNotBlank) }.distinct().joinToString(", ")
-            } else {
-                selectedSubject?.name.orEmpty()
-            },
+            staffName = effectiveStaffName,
+            className = effectiveClassName,
+            subjectName = selectedSubject?.name.orEmpty(),
             driverName = opPersonOrLocation,
             selectedBus = selectedBus,
             minderName = opPersonOrLocation,
@@ -832,54 +468,91 @@ fun ReportFormSheet(
         )
         exceptionText = res.exceptionText
         effectText = res.effectText
-        userTouched = true
     }
 
     val filteredClasses = remember(classes, classTierFilter) {
         if (classTierFilter == "All Tiers") classes else classes.filter { it.section.equals(classTierFilter, true) }
     }
-    val classDropdownOptions = remember(filteredClasses, classes) {
-        listOf(ComplianceTaxonomy.noneClassroom) + filteredClasses.ifEmpty { classes }
+    fun matchesAllocationLevelFilter(staff: StaffMember, selectedTier: String): Boolean {
+        if (selectedTier == "All Tiers") return true
+        val normTier = selectedTier.trim().lowercase()
+        val alloc = staff.allocationLevel?.trim()?.uppercase().orEmpty()
+        if (alloc.isNotEmpty()) {
+            if ((alloc == "SNR_JNR_PRIMARY" || alloc == "JUNIOR_SENIOR_PRIMARY") &&
+                (normTier.contains("junior primary") || normTier.contains("senior primary"))) {
+                return true
+            }
+            if ((alloc == "SNR_JNR_SECONDARY" || alloc == "JUNIOR_SENIOR_SECONDARY") &&
+                (normTier.contains("junior secondary") || normTier.contains("senior secondary"))) {
+                return true
+            }
+            val matchesExact = when (alloc) {
+                "NURSERY", "NURSERY_KG" -> normTier.contains("nursery") || normTier.contains("kg")
+                "JUNIOR_PRIMARY" -> normTier.contains("junior primary")
+                "SENIOR_PRIMARY" -> normTier.contains("senior primary")
+                "JUNIOR_SECONDARY" -> normTier.contains("junior secondary")
+                "SENIOR_SECONDARY" -> normTier.contains("senior secondary")
+                else -> false
+            }
+            return matchesExact
+        }
+        val loc = staff.assignedLocation.lowercase()
+        return when {
+            normTier.contains("nursery") -> loc.contains("nursery") || loc.contains("kg")
+            normTier.contains("junior primary") -> loc.contains("junior primary") || loc.contains("jnr pri") || loc.contains("basic 1") || loc.contains("basic 2") || loc.contains("basic 3")
+            normTier.contains("senior primary") -> loc.contains("senior primary") || loc.contains("snr pri") || loc.contains("basic 4") || loc.contains("basic 5") || loc.contains("basic 6")
+            normTier.contains("junior secondary") -> loc.contains("junior secondary") || loc.contains("jnr sec") || loc.contains("jss")
+            normTier.contains("senior secondary") -> loc.contains("senior secondary") || loc.contains("snr sec") || loc.contains("sss") || loc.contains("ss ")
+            else -> true
+        }
     }
-    val activeStaff = remember(staffList, division, staffSearch) {
+    val activeStaff = remember(staffList, division, staffSearch, classTierFilter) {
         val q = staffSearch.trim().lowercase()
-        val onlyActive = staffList.filter { it.isActive }
-        val byDept = onlyActive.filter { s ->
-            when (division) {
-                ComplianceDivision.ACADEMIC ->
-                    s.department.contains("academ", true) ||
-                        s.category.contains("academ", true) ||
-                        s.department.isBlank()
-                ComplianceDivision.OPERATIONS ->
-                    s.department.contains("oper", true) || s.category.contains("non", true)
+        staffList.filter { it.isActive }.filter { s ->
+            val deptMatch = when (division) {
+                ComplianceDivision.ACADEMIC -> s.department.contains("academ", true)
+                ComplianceDivision.OPERATIONS -> s.department.contains("oper", true) || s.category.contains("non", true)
                 else -> true
             }
-        }
-        val basePool = if (byDept.isNotEmpty()) byDept else onlyActive
-        basePool.filter { s ->
-            q.isBlank() ||
-                s.name.lowercase().contains(q) ||
-                s.staffCode.lowercase().contains(q) ||
-                s.staffNumber.lowercase().contains(q) ||
-                s.role.lowercase().contains(q)
-        }
-    }
-    val groupFilteredStaff = remember(activeStaff, departmentFilter) {
-        if (departmentFilter.equals("All Departments", ignoreCase = true)) {
-            activeStaff
-        } else {
-            activeStaff.filter { s ->
-                GroupReportHelpers.resolveStaffDepartment(s).equals(departmentFilter, ignoreCase = true)
+            val tierMatch = if (division == ComplianceDivision.ACADEMIC) {
+                matchesAllocationLevelFilter(s, classTierFilter)
+            } else {
+                true
             }
+            val qMatch = q.isBlank() || s.name.lowercase().contains(q) || s.staffCode.lowercase().contains(q)
+            deptMatch && tierMatch && qMatch
         }
     }
 
-    val hasGroupingModalOverlay = showGroupClassDialog || showGroupSubjectDialog || showCheckMenu
-    val formOverlayBlurRadius by animateDpAsState(
-        targetValue = if (hasGroupingModalOverlay) 16.dp else 0.dp,
-        animationSpec = tween(durationMillis = 220),
-        label = "report_form_grouping_blur"
-    )
+    val hasEvidence = localMediaFile != null || pickedMediaUri != null || !editingReport?.evidenceUrl.isNullOrBlank()
+
+    fun validateBeforeSubmit(): Boolean {
+        if (division == ComplianceDivision.ACADEMIC) {
+            if (isGroupReport) {
+                if (groupMembers.isEmpty()) {
+                    formValidationError = "Please add at least one staff member to the Academic Group Report."
+                    return false
+                }
+            } else if (selectedStaff == null) {
+                formValidationError = "Please select an active staff member from the Staff Roster for Academic exceptions."
+                return false
+            }
+        }
+        if (division == ComplianceDivision.DISCIPLINE && targetType == "staff" && selectedStaff == null) {
+            formValidationError = "Please select the monitoring staff member from the Staff Roster."
+            return false
+        }
+        if (exceptionText.isBlank()) {
+            formValidationError = "Please describe the observed compliance exception."
+            return false
+        }
+        if (effectText.isBlank()) {
+            formValidationError = "Please enter the operational or academic effect (or tap Auto-Fill)."
+            return false
+        }
+        formValidationError = null
+        return true
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -890,7 +563,6 @@ fun ReportFormSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (formOverlayBlurRadius > 0.dp) Modifier.blur(formOverlayBlurRadius) else Modifier)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .imePadding()
@@ -902,112 +574,33 @@ fun ReportFormSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (isDraftFormMode) {
-                        Text(
-                            text = "OFFLINE DRAFT FORM",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = p.tangerine
-                        )
-                    }
-                    Text(
-                        text = when {
-                            editingReport != null -> "Edit Exception"
-                            isDraftFormMode && sourceDraft != null -> "Edit Offline Draft"
-                            isDraftFormMode -> "Add Offline Draft"
-                            else -> "Log Compliance Exception"
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    if (editingReport == null) {
-                        TextButton(
-                            onClick = {
-                                userTouched = false
-                                division = ComplianceDivision.ACADEMIC
-                                isGroupReport = false
-                                groupMembers = emptyList()
-                                departmentFilter = "All Departments"
-                                targetType = "staff"
-                                classTierFilter = "All Tiers"
-                                staffSearch = ""
-                                selectedStaff = null
-                                selectedClass = null
-                                selectedSubject = null
-                                operationScope = "Maintenance"
-                                selectedBus = "Bus 1"
-                                opPersonOrLocation = ""
-                                studentNamesArm = ""
-                                incidentDate = AcademicWeekEngine.todayIso()
-                                exceptionText = ""
-                                effectText = ""
-                                selectedCheck = ComplianceTaxonomy.getApplicableChecks(
-                                    ComplianceDivision.ACADEMIC,
-                                    "Maintenance",
-                                    customChecks
-                                ).firstOrNull()
-                                attachedEvidence = emptyList()
-                                mediaLimitBanner = null
-                                localValidationError = null
-                                onClearFeedback()
-                                onClearDraft()
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("clear_report_form_button")
-                        ) {
-                            Text(
-                                text = "Clear",
-                                color = ext.rose,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-
-            if (isDraftFormMode) {
-                Surface(
-                    color = p.tangerine.copy(alpha = if (ext.isDark) 0.16f else 0.10f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, p.tangerine.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Saved locally on your device—even without media or internet. Edit anytime or complete & submit when ready.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                    )
+                Text(
+                    text = if (editingReport != null) "Edit Exception" else "Log Compliance Exception",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurface)
                 }
             }
 
             MicroLabel("Division")
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 ComplianceDivision.entries.forEach { div ->
                     FilterChip(
                         selected = division == div,
                         onClick = {
                             division = div
-                            if (div != ComplianceDivision.ACADEMIC) {
-                                isGroupReport = false
+                            targetType = when (div) {
+                                ComplianceDivision.CDS, ComplianceDivision.OPERATIONS -> "division"
+                                ComplianceDivision.DISCIPLINE -> "division"
+                                ComplianceDivision.ACADEMIC -> if (isGroupReport) "division" else "staff"
                             }
-                            targetType = if (div == ComplianceDivision.CDS || div == ComplianceDivision.OPERATIONS || (div == ComplianceDivision.ACADEMIC && isGroupReport)) "division" else "staff"
-                            localValidationError = null
-                            onClearFeedback()
-                            userTouched = true
+                            formValidationError = null
                         },
                         label = { Text(div.label) },
                         modifier = Modifier.testTag("form_div_${div.key}")
@@ -1016,246 +609,200 @@ fun ReportFormSheet(
             }
 
             if (division == ComplianceDivision.ACADEMIC) {
-                AcademicReportModeSwitcher(
-                    isGroupReport = isGroupReport,
-                    onSelectMode = { groupMode ->
-                        isGroupReport = groupMode
-                        targetType = if (groupMode) "division" else "staff"
-                        if (groupMode && groupMembers.isEmpty() && selectedStaff != null) {
-                            val first = selectedStaff!!
-                            groupMembers = listOf(
-                                GroupReportMember(
-                                    staffId = first.id,
-                                    staffName = first.name,
-                                    staffCode = first.staffCode,
-                                    staffGroup = GroupReportHelpers.resolveStaffDepartment(first),
-                                    classId = selectedClass?.id ?: "NONE",
-                                    className = selectedClass?.name ?: "",
+                // Single Staff vs Group Report Mode (matches Compliance Web)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !isGroupReport,
+                        onClick = {
+                            isGroupReport = false
+                            targetType = "staff"
+                        },
+                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Single Staff") }
+                    )
+                    FilterChip(
+                        selected = isGroupReport,
+                        onClick = {
+                            isGroupReport = true
+                            targetType = "division"
+                            val currentStaff = selectedStaff
+                            if (currentStaff != null && groupMembers.none { it.staffId == currentStaff.id }) {
+                                groupMembers = groupMembers + GroupReportMember(
+                                    staffId = currentStaff.id,
+                                    staffCode = currentStaff.staffCode,
+                                    staffName = currentStaff.name,
+                                    staffGroup = currentStaff.staffGroup,
+                                    role = currentStaff.role,
+                                    classId = selectedClass?.id,
+                                    className = selectedClass?.name ?: "None",
                                     subjectId = selectedSubject?.id,
-                                    subjectName = selectedSubject?.name.orEmpty()
+                                    subjectName = selectedSubject?.name ?: "General"
                                 )
-                            )
-                        } else if (!groupMode && selectedStaff == null && groupMembers.isNotEmpty()) {
-                            val firstM = groupMembers.first()
-                            selectedStaff = staffList.firstOrNull {
-                                it.id == firstM.staffId || it.name.equals(firstM.staffName, true)
                             }
-                        }
-                        localValidationError = null
-                        userTouched = true
-                    }
-                )
+                            formValidationError = null
+                        },
+                        leadingIcon = { Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Group Report (${groupMembers.size})") }
+                    )
+                }
 
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     ComplianceTaxonomy.academicClassTiers.forEach { tier ->
                         FilterChip(
                             selected = classTierFilter == tier,
-                            onClick = {
-                                classTierFilter = tier
-                                userTouched = true
-                            },
+                            onClick = { classTierFilter = tier },
                             label = { Text(tier) }
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = staffSearch,
-                    onValueChange = {
-                        staffSearch = it
-                        localValidationError = null
-                        userTouched = true
-                    },
-                    label = { Text("Search Staff Roster") },
-                    trailingIcon = if (staffSearch.isNotBlank()) {
-                        {
-                            IconButton(onClick = { staffSearch = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear staff search")
-                            }
-                        }
-                    } else null,
-                    singleLine = true,
-                    colors = glassFieldColors(),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("form_staff_search")
-                )
 
-                if (isGroupReport) {
-                    AcademicGroupStaffSelector(
-                        filteredStaff = groupFilteredStaff,
-                        groupMembers = groupMembers,
-                        departmentFilter = departmentFilter,
-                        onDepartmentFilterChange = {
-                            departmentFilter = it
-                            userTouched = true
-                        },
-                        onToggleStaff = { staff ->
-                            val exists = groupMembers.any {
-                                it.staffId.equals(staff.id, true) ||
-                                    (staff.staffCode.isNotBlank() && it.staffCode.equals(staff.staffCode, true))
-                            }
-                            groupMembers = if (exists) {
-                                groupMembers.filterNot {
-                                    it.staffId.equals(staff.id, true) ||
-                                        (staff.staffCode.isNotBlank() && it.staffCode.equals(staff.staffCode, true))
-                                }
-                            } else {
-                                val uniformClass = groupMembers.map { it.className }
-                                    .filter { it.isNotBlank() }
-                                    .distinct()
-                                    .takeIf { it.size == 1 && groupMembers.size == groupMembers.count { m -> m.className.isNotBlank() } }
-                                    ?.firstOrNull()
-                                val uniformClassId = if (uniformClass != null) groupMembers.first().classId else "NONE"
-                                val uniformSubj = groupMembers.map { it.subjectName }
-                                    .filter { it.isNotBlank() }
-                                    .distinct()
-                                    .takeIf { it.size == 1 && groupMembers.size == groupMembers.count { m -> m.subjectName.isNotBlank() } }
-                                    ?.firstOrNull()
-                                val uniformSubjId = if (uniformSubj != null) groupMembers.first().subjectId else null
-
-                                groupMembers + GroupReportMember(
-                                    staffId = staff.id,
-                                    staffName = staff.name,
-                                    staffCode = staff.staffCode,
-                                    staffGroup = GroupReportHelpers.resolveStaffDepartment(staff),
-                                    classId = uniformClassId ?: "NONE",
-                                    className = uniformClass.orEmpty(),
-                                    subjectId = uniformSubjId,
-                                    subjectName = uniformSubj.orEmpty()
-                                )
-                            }
-                            localValidationError = null
-                            userTouched = true
-                        },
-                        onRemoveMember = { member ->
-                            groupMembers = groupMembers.filterNot {
-                                it.staffId == member.staffId && it.staffName == member.staffName
-                            }
-                            userTouched = true
-                        },
-                        onOpenClassAssignment = { showGroupClassDialog = true },
-                        onOpenSubjectAssignment = { showGroupSubjectDialog = true }
-                    )
-                } else {
-                    if (staffSearch.isNotBlank() && (selectedStaff == null || !selectedStaff!!.name.equals(staffSearch.trim(), true))) {
-                        Surface(
-                            color = ext.glassBottom,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, ext.glassRimEnd),
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = {
+                                classSearchQuery = ""
+                                showClassMenu = true
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                                if (activeStaff.isEmpty()) {
-                                    Text(
-                                        text = "No matching staff found for \"${staffSearch.trim()}\"",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                    )
-                                } else {
-                                    activeStaff.take(6).forEach { candidate ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    selectedStaff = candidate
-                                                    staffSearch = candidate.name
-                                                    localValidationError = null
-                                                    userTouched = true
-                                                }
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = candidate.name,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (candidate.staffCode.isNotBlank()) {
-                                                Text(
-                                                    text = candidate.staffCode,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            Text(selectedClass?.name ?: "Select Class", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                    }
-                    Box {
-                        OutlinedButton(
-                            onClick = { showStaffMenu = true },
-                            modifier = Modifier.fillMaxWidth().testTag("form_select_staff_button")
+                        DropdownMenu(
+                            expanded = showClassMenu,
+                            onDismissRequest = { showClassMenu = false },
+                            modifier = Modifier.heightIn(max = 320.dp)
                         ) {
-                            Text(
-                                selectedStaff?.let { "${it.name} (${it.staffCode})" }
-                                    ?: "Select Staff Member (${activeStaff.size})"
-                            )
-                        }
-                        DropdownMenu(expanded = showStaffMenu, onDismissRequest = { showStaffMenu = false }) {
-                            if (activeStaff.isEmpty()) {
+                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                OutlinedTextField(
+                                    value = classSearchQuery,
+                                    onValueChange = { classSearchQuery = it },
+                                    placeholder = { Text("Search class...", style = MaterialTheme.typography.bodySmall) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            val q = classSearchQuery.trim().lowercase()
+                            val matchingClasses = if (q.isBlank()) filteredClasses else filteredClasses.filter { it.name.lowercase().contains(q) }
+                            if (matchingClasses.isEmpty()) {
                                 DropdownMenuItem(
-                                    text = { Text("No matching active staff found") },
-                                    onClick = { showStaffMenu = false }
+                                    text = { Text("No matching classes", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                    onClick = { showClassMenu = false },
+                                    enabled = false
                                 )
                             } else {
-                                activeStaff.forEach { s ->
+                                matchingClasses.forEach { c ->
                                     DropdownMenuItem(
-                                        text = { Text("${s.name} • ${s.staffCode}") },
-                                        onClick = {
-                                            selectedStaff = s
-                                            showStaffMenu = false
-                                            localValidationError = null
-                                            userTouched = true
-                                        }
+                                        text = { Text(c.name) },
+                                        onClick = { selectedClass = c; classSearchQuery = ""; showClassMenu = false }
                                     )
                                 }
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            OutlinedButton(onClick = { showClassMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text(selectedClass?.name ?: "Select Class")
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = {
+                                subjectSearchQuery = ""
+                                showSubjectMenu = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(selectedSubject?.name ?: "Select Subject", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        DropdownMenu(
+                            expanded = showSubjectMenu,
+                            onDismissRequest = { showSubjectMenu = false },
+                            modifier = Modifier.heightIn(max = 320.dp)
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                OutlinedTextField(
+                                    value = subjectSearchQuery,
+                                    onValueChange = { subjectSearchQuery = it },
+                                    placeholder = { Text("Search subject...", style = MaterialTheme.typography.bodySmall) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
-                            DropdownMenu(expanded = showClassMenu, onDismissRequest = { showClassMenu = false }) {
-                                classDropdownOptions.forEach { c ->
+                            val sq = subjectSearchQuery.trim().lowercase()
+                            val matchingSubjects = if (sq.isBlank()) subjects else subjects.filter { it.name.lowercase().contains(sq) }
+                            if (matchingSubjects.isEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("No matching subjects", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                    onClick = { showSubjectMenu = false },
+                                    enabled = false
+                                )
+                            } else {
+                                matchingSubjects.forEach { subj ->
                                     DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = if (c.id == "NONE") "None (Outside Classroom)" else c.name,
-                                                fontWeight = if (c.id == "NONE") FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        onClick = {
-                                            selectedClass = c
-                                            showClassMenu = false
-                                            userTouched = true
-                                        }
+                                        text = { Text(subj.name) },
+                                        onClick = { selectedSubject = subj; subjectSearchQuery = ""; showSubjectMenu = false }
                                     )
                                 }
                             }
                         }
-                        Box(modifier = Modifier.weight(1f)) {
-                            OutlinedButton(onClick = { showSubjectMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text(selectedSubject?.name ?: "Select Subject")
-                            }
-                            DropdownMenu(expanded = showSubjectMenu, onDismissRequest = { showSubjectMenu = false }) {
-                                subjects.forEach { subj ->
-                                    DropdownMenuItem(
-                                        text = { Text(subj.name) },
-                                        onClick = {
-                                            selectedSubject = subj
-                                            showSubjectMenu = false
-                                            userTouched = true
-                                        }
-                                    )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        staffSearch = ""
+                        showStaffMenu = true
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("form_select_staff_button")
+                ) {
+                    Icon(
+                        if (isGroupReport) Icons.Default.Groups else Icons.Default.Person,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isGroupReport) {
+                            if (groupMembers.isEmpty()) "Select Staff Members for Group"
+                            else "Manage Group Staff (${groupMembers.size} selected)"
+                        } else {
+                            selectedStaff?.let { "${it.name} (${it.staffCode})" } ?: "Select Staff Member"
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (isGroupReport && groupMembers.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MicroLabel("Selected Group Staff (${groupMembers.size})")
+                        groupMembers.forEach { gm ->
+                            Surface(
+                                color = ext.glassBottom,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${gm.staffName} (${gm.staffCode})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${gm.className} • ${gm.subjectName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { groupMembers = groupMembers.filterNot { it.staffId == gm.staffId } },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
                         }
@@ -1264,14 +811,14 @@ fun ReportFormSheet(
             }
 
             if (division == ComplianceDivision.OPERATIONS) {
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     ComplianceTaxonomy.operationSubScopes.forEach { sc ->
                         FilterChip(
                             selected = operationScope == sc,
-                            onClick = {
-                                operationScope = sc
-                                userTouched = true
-                            },
+                            onClick = { operationScope = sc },
                             label = { Text(sc) }
                         )
                     }
@@ -1285,65 +832,142 @@ fun ReportFormSheet(
                             ComplianceTaxonomy.fleetBuses.forEach { b ->
                                 DropdownMenuItem(
                                     text = { Text(b) },
-                                    onClick = {
-                                        selectedBus = b
-                                        showBusMenu = false
-                                        userTouched = true
-                                    }
+                                    onClick = { selectedBus = b; showBusMenu = false }
                                 )
                             }
                         }
                     }
                 }
-                OutlinedTextField(
-                    value = opPersonOrLocation,
-                    onValueChange = {
-                        opPersonOrLocation = it
-                        userTouched = true
-                    },
-                    label = {
-                        Text(
-                            when (operationScope) {
-                                "Transport" -> "Driver Name"
-                                "Minders" -> "Minder Name & Wing"
-                                "Security" -> "Security Officer / Post"
-                                else -> "Facility Location / Unit"
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = opPersonOrLocation,
+                        onValueChange = {
+                            opPersonOrLocation = it
+                            showOpSuggestions = true
+                        },
+                        label = {
+                            Text(
+                                when (operationScope) {
+                                    "Transport" -> "Driver Name"
+                                    "Minders" -> "Minder Name & Wing"
+                                    "Security" -> "Security Officer / Post"
+                                    else -> "Facility Location / Unit"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        colors = glassFieldColors(),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused) {
+                                    showOpSuggestions = true
+                                }
                             }
-                        )
-                    },
-                    singleLine = true,
-                    colors = glassFieldColors(),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    )
+
+                    if (showOpSuggestions && opSuggestions.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            tonalElevation = 4.dp,
+                            shadowElevation = 6.dp,
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(vertical = 6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.History,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = if (opPersonOrLocation.isBlank()) {
+                                            "Suggested $operationScope names"
+                                        } else {
+                                            "Closest $operationScope matches"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                opSuggestions.forEach { suggestion ->
+                                    val isExact = opPersonOrLocation.trim().equals(suggestion.name, ignoreCase = true)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                opPersonOrLocation = suggestion.name
+                                                showOpSuggestions = false
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = suggestion.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isExact) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isExact) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "${suggestion.count}×",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (isExact) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (division == ComplianceDivision.DISCIPLINE) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = targetType == "division",
-                        onClick = {
-                            targetType = "division"
-                            userTouched = true
-                        },
+                        onClick = { targetType = "division" },
                         label = { Text("Student Decorum") }
                     )
                     FilterChip(
                         selected = targetType == "staff",
-                        onClick = {
-                            targetType = "staff"
-                            userTouched = true
-                        },
+                        onClick = { targetType = "staff" },
                         label = { Text("Staff Monitor") }
                     )
                 }
                 if (targetType == "division") {
                     OutlinedTextField(
                         value = studentNamesArm,
-                        onValueChange = {
-                            studentNamesArm = it
-                            userTouched = true
-                        },
+                        onValueChange = { studentNamesArm = it },
                         label = { Text("Student Name(s) & Class Arm") },
                         singleLine = true,
                         colors = glassFieldColors(),
@@ -1351,115 +975,54 @@ fun ReportFormSheet(
                         modifier = Modifier.fillMaxWidth()
                     )
                 } else {
-                    Box {
-                        OutlinedButton(onClick = { showStaffMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text(selectedStaff?.name ?: "Select Monitoring Staff")
-                        }
-                        DropdownMenu(expanded = showStaffMenu, onDismissRequest = { showStaffMenu = false }) {
-                            staffList.filter { it.isActive }.forEach { s ->
-                                DropdownMenuItem(
-                                    text = { Text(s.name) },
-                                    onClick = {
-                                        selectedStaff = s
-                                        showStaffMenu = false
-                                        userTouched = true
-                                    }
-                                )
-                            }
-                        }
+                    OutlinedButton(
+                        onClick = {
+                            staffSearch = ""
+                            showStaffMenu = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(selectedStaff?.name ?: "Select Monitoring Staff")
                     }
                 }
             }
 
-            // Compliance Categories Picker (searchable, ID-free)
+            // Compliance Categories Picker (Searchable, NO IDs displayed)
             MicroLabel("Compliance Categories")
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { showCheckMenu = true },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("form_select_compliance_category_button")
+                    onClick = {
+                        checkSearchQuery = ""
+                        showCheckMenu = true
+                    },
+                    modifier = Modifier.weight(1f).testTag("form_select_category_button")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = selectedCheck?.name ?: "Select Compliance Categories",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Open Compliance Categories",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        selectedCheck?.name ?: "Select Compliance Category",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 IconButton(onClick = { showCustomCheckDialog = true }) {
                     Icon(Icons.Default.Add, contentDescription = "Add Custom Compliance Category")
                 }
             }
 
-            fun openIncidentDatePicker() {
-                val cal = Calendar.getInstance()
-                try {
-                    if (incidentDate.length == 10) {
-                        val parts = incidentDate.split("-")
-                        cal.set(parts[0].toInt(), parts[1].toInt() - 1, parts[2].toInt())
-                    }
-                } catch (_: Exception) {}
-                DatePickerDialog(
-                    context,
-                    { _, y, m, d ->
-                        incidentDate = String.format(Locale.US, "%04d-%02d-%02d", y, m + 1, d)
-                        userTouched = true
-                    },
-                    cal.get(Calendar.YEAR),
-                    cal.get(Calendar.MONTH),
-                    cal.get(Calendar.DAY_OF_MONTH)
-                ).show()
-            }
-
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(ext.glassBottom)
-                        .border(1.dp, ext.glassRimEnd, RoundedCornerShape(16.dp))
-                        .clickable { openIncidentDatePicker() }
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                        .testTag("form_incident_date_picker"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text(
-                            text = "INCIDENT DATE (CALENDAR)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = incidentDate,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Default.CalendarMonth,
-                        contentDescription = "Pick Incident Date",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                if (autoFillEnabled) {
+                OutlinedTextField(
+                    value = incidentDate,
+                    onValueChange = { incidentDate = it },
+                    label = { Text("Incident Date") },
+                    singleLine = true,
+                    colors = glassFieldColors(),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                if (autoFillEnabled && !isManualCategory) {
                     OutlinedButton(
-                        onClick = { runAutoFill() },
+                        onClick = { runAutoFill(true) },
                         modifier = Modifier.testTag("autofill_narrative_button")
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1471,10 +1034,7 @@ fun ReportFormSheet(
 
             OutlinedTextField(
                 value = exceptionText,
-                onValueChange = {
-                    exceptionText = it
-                    userTouched = true
-                },
+                onValueChange = { exceptionText = it; formValidationError = null },
                 label = { Text("Exception Observation") },
                 minLines = 3,
                 colors = glassFieldColors(),
@@ -1484,10 +1044,7 @@ fun ReportFormSheet(
 
             OutlinedTextField(
                 value = effectText,
-                onValueChange = {
-                    effectText = it
-                    userTouched = true
-                },
+                onValueChange = { effectText = it; formValidationError = null },
                 label = { Text("Operational / Academic Effect") },
                 minLines = 2,
                 colors = glassFieldColors(),
@@ -1495,54 +1052,51 @@ fun ReportFormSheet(
                 modifier = Modifier.fillMaxWidth().testTag("form_effect_text")
             )
 
-            // Unified Evidence Attachments (Supports Create AND Edit; Max 4 Photos, Max 2 Videos)
-            MicroLabel("Evidence Attachments • Photos $currentImageCount/${MediaUploadLimits.MAX_IMAGES_PER_REPORT} • Videos $currentVideoCount/${MediaUploadLimits.MAX_VIDEOS_PER_REPORT}")
-
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    enabled = currentImageCount < MediaUploadLimits.MAX_IMAGES_PER_REPORT,
-                    onClick = {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                            launchCameraCapture("image")
-                        } else {
-                            pendingCameraAction = "image"
-                            camPermLauncher.launch(Manifest.permission.CAMERA)
-                        }
-                    }
-                ) {
+            MicroLabel("Evidence Attachment")
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(onClick = {
+                    pendingCamMode = "photo"
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        val f = File(context.cacheDir, "report_photo_${System.currentTimeMillis()}.jpg")
+                        pendingPhotoFile = f
+                        takePhotoLauncher.launch(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f))
+                    } else camPermLauncher.launch(Manifest.permission.CAMERA)
+                }) {
                     Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Photo (${currentImageCount}/4)")
+                    Text("Photo")
                 }
-                OutlinedButton(
-                    enabled = currentVideoCount < MediaUploadLimits.MAX_VIDEOS_PER_REPORT,
-                    onClick = {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                            launchCameraCapture("video")
-                        } else {
-                            pendingCameraAction = "video"
-                            camPermLauncher.launch(Manifest.permission.CAMERA)
-                        }
-                    }
-                ) {
+                OutlinedButton(onClick = {
+                    pendingCamMode = "video"
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        val f = File(context.cacheDir, "report_video_${System.currentTimeMillis()}.mp4")
+                        pendingVideoFile = f
+                        captureVideoLauncher.launch(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f))
+                    } else camPermLauncher.launch(Manifest.permission.CAMERA)
+                }) {
                     Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Video (${currentVideoCount}/2)")
+                    Text("Video")
                 }
-                OutlinedButton(
-                    enabled = currentImageCount < MediaUploadLimits.MAX_IMAGES_PER_REPORT || currentVideoCount < MediaUploadLimits.MAX_VIDEOS_PER_REPORT,
-                    onClick = {
-                        onWillLaunchExternalPicker()
-                        mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                    }
-                ) {
+                OutlinedButton(onClick = {
+                    mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                }) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Gallery")
                 }
                 OutlinedButton(onClick = {
-                    onWillLaunchExternalPicker()
-                    docPicker.launch(arrayOf("application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+                    docPicker.launch(
+                        arrayOf(
+                            "application/pdf",
+                            "application/msword",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "text/plain"
+                        )
+                    )
                 }) {
                     Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -1559,219 +1113,72 @@ fun ReportFormSheet(
                 }
             }
 
-            mediaLimitBanner?.let { warn ->
-                Surface(
-                    color = ext.rose.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, ext.rose.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = warn,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.rose,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                }
+            if (isStagingMedia) {
+                Text(
+                    text = "Preparing selected media attachment...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
 
-            if (attachedEvidence.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+            if (evidenceType != "none" && (!evidenceName.isNullOrBlank() || hasEvidence)) {
+                Surface(
+                    color = ext.emeraldContainer,
+                    contentColor = ext.emerald,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    attachedEvidence.forEachIndexed { idx, item ->
-                        val isVideo = item.mediaType.equals("video", ignoreCase = true)
-                        val isImage = item.mediaType.equals("image", ignoreCase = true)
-                        var signedThumbUrl by remember(item.id, item.pathOrUri) { mutableStateOf<String?>(null) }
-                        val thumbCacheKey = remember(item.pathOrUri) {
-                            com.example.domain.MediaCacheManager.evidenceCacheKey(item.pathOrUri)
-                        }
-                        if (item.isExistingCloud && (isImage || isVideo)) {
-                            val ctx = LocalContext.current
-                            LaunchedEffect(item.id, item.pathOrUri, thumbCacheKey) {
-                                if (isImage && com.example.domain.MediaCacheManager.hasCachedDiskEntry(ctx, thumbCacheKey)) {
-                                    signedThumbUrl = "https://offline-cache.invalid/$thumbCacheKey"
-                                } else {
-                                    onResolveSignedUrl(item.pathOrUri).onSuccess { signedThumbUrl = it }
-                                }
-                            }
-                        }
-                        val previewModel: Any? = when {
-                            item.isExistingCloud -> signedThumbUrl
-                            item.pathOrUri.startsWith("/") -> File(item.pathOrUri)
-                            else -> Uri.parse(item.pathOrUri)
-                        }
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.width(84.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(84.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color.Black.copy(alpha = 0.35f))
-                                    .border(
-                                        1.dp,
-                                        if (item.isExistingCloud) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                                        else ext.emerald.copy(alpha = 0.45f),
-                                        RoundedCornerShape(14.dp)
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                when {
-                                    isVideo && previewModel != null -> {
-                                        val posterFile = item.thumbnailPath
-                                            ?.takeIf { it.isNotBlank() }
-                                            ?.let(::File)
-                                            ?.takeIf { it.exists() && it.length() > 0L }
-                                        if (posterFile != null) {
-                                            Box(modifier = Modifier.fillMaxSize()) {
-                                                AsyncImage(
-                                                    model = posterFile,
-                                                    contentDescription = "Evidence Video Thumbnail",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.Center)
-                                                        .size(28.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color.Black.copy(alpha = 0.62f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Videocam,
-                                                        contentDescription = null,
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            VideoFrameThumbnail(
-                                                source = previewModel,
-                                                contentDescription = "Evidence Video Thumbnail",
-                                                modifier = Modifier.fillMaxSize(),
-                                                badgeSize = 22.dp
-                                            )
-                                        }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Attached (${evidenceType.uppercase()}): ${evidenceName ?: "Evidence Media"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.emerald,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (localMediaFile != null || pickedMediaUri != null) {
+                            IconButton(
+                                onClick = {
+                                    localMediaFile = null
+                                    pickedMediaUri = null
+                                    if (editingReport?.evidenceUrl.isNullOrBlank()) {
+                                        evidenceType = "none"
+                                        evidenceName = null
                                     }
-                                    isImage && previewModel != null -> {
-                                        val ctx = LocalContext.current
-                                        val imgReq = remember(previewModel, thumbCacheKey, item.isExistingCloud) {
-                                            coil.request.ImageRequest.Builder(ctx)
-                                                .data(previewModel)
-                                                .apply {
-                                                    if (item.isExistingCloud) {
-                                                        memoryCacheKey(thumbCacheKey)
-                                                        diskCacheKey(thumbCacheKey)
-                                                        if (signedThumbUrl?.startsWith("https://offline-cache.invalid/") == true) {
-                                                            networkCachePolicy(coil.request.CachePolicy.DISABLED)
-                                                            diskCachePolicy(coil.request.CachePolicy.READ_ONLY)
-                                                        }
-                                                    }
-                                                }
-                                                .build()
-                                        }
-                                        AsyncImage(
-                                            model = imgReq,
-                                            contentDescription = "Evidence Image Thumbnail",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                    item.mediaType.equals("audio", true) -> Icon(
-                                        imageVector = Icons.Default.Mic,
-                                        contentDescription = "Audio Evidence",
-                                        tint = ext.emerald,
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                    else -> Icon(
-                                        imageVector = if (item.isExistingCloud) Icons.Default.CloudDone else Icons.Default.Description,
-                                        contentDescription = "Attachment",
-                                        tint = ext.emerald,
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                }
-
-                                if (item.isOptimizing) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(Color.Black.copy(alpha = 0.58f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = MaterialTheme.colorScheme.primary,
-                                            strokeWidth = 2.2.dp,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                } else if (item.reductionPercent > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(4.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(ext.emerald.copy(alpha = 0.90f))
-                                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = "-${item.reductionPercent}%",
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(4.dp)
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.78f))
-                                        .clickable {
-                                            attachedEvidence = attachedEvidence.filterNot { it.id == item.id }
-                                            mediaLimitBanner = null
-                                            userTouched = true
-                                        }
-                                        .testTag("remove_form_evidence_${idx}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Remove evidence item",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = when {
-                                    item.isOptimizing -> "Optimizing..."
-                                    item.isExistingCloud -> "Saved • ${item.mediaType.uppercase()}"
-                                    else -> item.displayName
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Remove attachment", tint = ext.emerald, modifier = Modifier.size(15.dp))
+                            }
                         }
                     }
                 }
             }
 
-            if (sourceDraft != null && attachedEvidence.any { !it.isExistingCloud }) {
+            if (!formValidationError.isNullOrBlank()) {
+                Surface(
+                    color = ext.roseContainer,
+                    contentColor = ext.rose,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = formValidationError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.rose,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            if (sourceDraft != null && !sourceDraft.mediaPath.isNullOrBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = cleanDraftMedia, onCheckedChange = { cleanDraftMedia = it })
                     Text(
@@ -1782,64 +1189,15 @@ fun ReportFormSheet(
                 }
             }
 
-            if (compressionProgress != null && !compressionLabel.isNullOrBlank()) {
-                Surface(
-                    color = ext.glassBottom,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth().testTag("compression_progress_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = compressionLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "${(compressionProgress.coerceIn(0f, 1f) * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { compressionProgress.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(CircleShape)
-                        )
-                    }
-                }
-            }
-
             fun performSubmit() {
-                localValidationError = null
-                onClearFeedback()
-                hasSubmitted = true
-                showNoEvidenceWarning = false
-                showOfflineAutoSubmitConsent = false
-                val groupActive = division == ComplianceDivision.ACADEMIC && isGroupReport
-                val finalizedMembers = if (groupActive) {
-                    groupMembers.map { m ->
-                        if (m.className.isBlank()) m.copy(classId = "NONE", className = "None") else m
-                    }
-                } else {
-                    emptyList()
-                }
                 onSubmit(
                     division,
-                    if (groupActive) "division" else targetType,
-                    if (groupActive) null else selectedStaff,
-                    if (groupActive) null else selectedClass,
-                    if (groupActive) null else selectedSubject,
+                    if (division == ComplianceDivision.ACADEMIC && isGroupReport) "division" else targetType,
+                    if (isGroupReport) null else selectedStaff,
+                    selectedClass,
+                    selectedSubject,
+                    division == ComplianceDivision.ACADEMIC && isGroupReport,
+                    if (division == ComplianceDivision.ACADEMIC && isGroupReport) groupMembers else emptyList(),
                     operationScope,
                     if (division == ComplianceDivision.OPERATIONS) {
                         if (operationScope == "Transport") "$selectedBus ($opPersonOrLocation)" else opPersonOrLocation
@@ -1849,113 +1207,49 @@ fun ReportFormSheet(
                     incidentDate,
                     exceptionText,
                     effectText,
-                    attachedEvidence,
-                    cleanDraftMedia,
-                    groupActive,
-                    finalizedMembers
+                    localMediaFile,
+                    pickedMediaUri,
+                    evidenceType,
+                    evidenceName,
+                    cleanDraftMedia
                 )
             }
 
-            fun validateSubmissionInputs(): String? = when {
-                attachedEvidence.any { it.isOptimizing } ->
-                    "Please wait for attached media optimization to finish before submitting."
-                division == ComplianceDivision.ACADEMIC && isGroupReport && groupMembers.size < 2 ->
-                    "Select at least 2 staff members for a Group Report (Combined), or switch to Single Staff."
-                division == ComplianceDivision.ACADEMIC && !isGroupReport && selectedStaff == null ->
-                    "Please select a staff member from the Staff Roster."
-                division == ComplianceDivision.DISCIPLINE && targetType == "staff" && selectedStaff == null ->
-                    "Please select a monitoring staff member or switch to Student Decorum."
-                selectedCheck == null ->
-                    "Please select a compliance category."
-                exceptionText.isBlank() ->
-                    "Please enter the observed compliance exception."
-                else -> null
-            }
-
-            val activeSheetError = localValidationError ?: feedbackMessage?.takeIf { isErrorFeedback && it.isNotBlank() }
-            activeSheetError?.let { errText ->
-                Surface(
-                    color = ext.rose.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, ext.rose.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth().testTag("report_form_error_banner")
-                ) {
-                    Text(
-                        text = errText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ext.rose,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
-                }
-            }
-
-            val hasEvidence = attachedEvidence.isNotEmpty()
-
-            if (isDraftFormMode) {
-                GlowingPrimaryButton(
-                    onClick = {
-                        onClearFeedback()
-                        val snapshot = buildSnapshotDraft()
-                        if (!snapshot.hasAnyDraftContent) {
-                            localValidationError = "Enter an observation, check, staff member, or attachment before saving to Offline Drafts."
-                        } else {
-                            localValidationError = null
-                            hasSubmitted = true
-                            showNoEvidenceWarning = false
-                            showOfflineAutoSubmitConsent = false
-                            onSaveToOfflineDraft(snapshot, attachedEvidence)
-                        }
-                    },
-                    enabled = !isLoading,
-                    modifier = Modifier.fillMaxWidth().testTag("save_to_drafts_button")
-                ) {
-                    Text(
-                        text = if (isLoading) "Saving Draft..." else if (sourceDraft != null) "Update Offline Draft" else "Save to Offline Drafts",
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        onClearFeedback()
-                        localValidationError = validateSubmissionInputs()
-                        if (localValidationError == null) {
-                            showNoEvidenceWarning = true
-                        }
-                    },
-                    enabled = !isLoading,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("submit_from_draft_form_button")
-                ) {
-                    Text(
-                        text = if (isOnline) "Complete & Submit Now" else "Complete & Submit (Offline)",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            } else {
-                GlowingPrimaryButton(
-                    onClick = {
-                        onClearFeedback()
-                        localValidationError = validateSubmissionInputs()
-                        if (localValidationError == null) {
-                            showNoEvidenceWarning = true
-                        }
-                    },
-                    enabled = !isLoading,
-                    modifier = Modifier.fillMaxWidth().testTag("submit_report_button")
-                ) {
-                    Text(
-                        text = if (isLoading) {
-                            compressionLabel ?: "Submitting..."
-                        } else if (editingReport != null) {
-                            "Save Updated Exception"
-                        } else {
-                            "Submit Exception Report"
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                if (editingReport == null && onSaveAsDraft != null) {
+                    OutlinedButton(
+                        onClick = {
+                            val draftTitle = selectedCheck?.name ?: "${division.label} Draft"
+                            onSaveAsDraft(
+                                draftTitle,
+                                exceptionText,
+                                localMediaFile,
+                                pickedMediaUri,
+                                evidenceType,
+                                evidenceName
+                            )
                         },
+                        enabled = !isLoading && !isStagingMedia,
+                        shape = CircleShape,
+                        modifier = Modifier.height(54.dp)
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Draft", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                GlowingPrimaryButton(
+                    onClick = {
+                        if (validateBeforeSubmit()) {
+                            showNoEvidenceWarning = true
+                        }
+                    },
+                    enabled = !isLoading && !isStagingMedia && exceptionText.isNotBlank(),
+                    modifier = Modifier.weight(1f).testTag("submit_report_button")
+                ) {
+                    Text(
+                        if (isLoading) "Uploading & Saving..." else "Submit Exception Report",
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -1963,11 +1257,6 @@ fun ReportFormSheet(
             Spacer(Modifier.height(14.dp))
 
             if (showNoEvidenceWarning) {
-                val evidenceAuditLabel = if (hasEvidence) {
-                    "Evidence: ${attachedEvidence.size} attached (${currentImageCount} photos, ${currentVideoCount} videos)"
-                } else {
-                    "No Media Attached (Optional — tap X to attach)"
-                }
                 Dialog(
                     onDismissRequest = { showNoEvidenceWarning = false },
                     properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1975,384 +1264,234 @@ fun ReportFormSheet(
                     Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                         PreSubmitAuditSheet(
                             checks = listOf(
-                                "${division.label} • ${selectedCheck?.name ?: "Standard Category"}" to (selectedCheck != null),
-                                "Observation Narrative Entered" to exceptionText.isNotBlank(),
+                                "${division.label} • ${selectedCheck?.name ?: "Standard Check"}" to (selectedCheck != null),
+                                "Observation & Impact Entered" to (exceptionText.isNotBlank() && effectText.isNotBlank()),
                                 "Date Anchored ($incidentDate)" to incidentDate.isNotBlank(),
-                                evidenceAuditLabel to hasEvidence
+                                (if (hasEvidence) "Evidence Attached (${evidenceType.uppercase()})" else "No Media Attached (Optional — tap X to attach)") to hasEvidence
                             ),
                             isLoading = isLoading,
                             onDismiss = { showNoEvidenceWarning = false },
                             onSubmit = {
                                 showNoEvidenceWarning = false
-                                if (!isOnline && editingReport == null) {
-                                    showOfflineAutoSubmitConsent = true
-                                } else {
-                                    performSubmit()
-                                }
+                                performSubmit()
                             }
                         )
-                    }
-                }
-            }
-
-            if (showOfflineAutoSubmitConsent) {
-                val consentLifecycleOwner = LocalLifecycleOwner.current
-                var bgStatus by remember { mutableStateOf(BackgroundExecutionHelper.checkStatus(context)) }
-                DisposableEffect(consentLifecycleOwner, showOfflineAutoSubmitConsent) {
-                    val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_RESUME) {
-                            bgStatus = BackgroundExecutionHelper.checkStatus(context)
-                        }
-                    }
-                    consentLifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose { consentLifecycleOwner.lifecycle.removeObserver(observer) }
-                }
-
-                Dialog(
-                    onDismissRequest = { showOfflineAutoSubmitConsent = false },
-                    properties = DialogProperties(usePlatformDefaultWidth = false)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 22.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .complianceGlassCard(28.dp)
-                                .padding(20.dp)
-                                .testTag("offline_autosubmit_consent_dialog"),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = "OFFLINE SUBMISSION",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = p.tangerine
-                            )
-                            Text(
-                                text = "You Are Currently Offline",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = p.textPrimary
-                            )
-                            Text(
-                                text = "Would you like to queue this compliance exception so it automatically submits once your device reconnects to the internet?",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.textSecondary
-                            )
-
-                            // Live Background Activity & System Restriction Diagnostic Card
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(
-                                        if (bgStatus.hasAnyRestriction) p.rose.copy(alpha = 0.13f)
-                                        else p.emerald.copy(alpha = 0.12f)
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (bgStatus.hasAnyRestriction) p.rose.copy(alpha = 0.45f)
-                                        else p.emerald.copy(alpha = 0.4f),
-                                        RoundedCornerShape(18.dp)
-                                    )
-                                    .padding(12.dp)
-                                    .testTag("background_activity_status_card"),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (bgStatus.hasAnyRestriction) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        tint = if (bgStatus.hasAnyRestriction) p.rose else p.emerald,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = BackgroundExecutionHelper.getPrimaryTitle(bgStatus),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = if (bgStatus.hasAnyRestriction) p.rose else p.emerald
-                                    )
-                                }
-                                Text(
-                                    text = BackgroundExecutionHelper.getPrimaryDescription(bgStatus),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = p.textPrimary
-                                )
-                                if (bgStatus.hasAnyRestriction) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            onWillLaunchExternalPicker()
-                                            BackgroundExecutionHelper.openRelevantSettings(context, bgStatus)
-                                        },
-                                        shape = CircleShape,
-                                        border = BorderStroke(1.dp, p.rose.copy(alpha = 0.65f)),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(44.dp)
-                                            .testTag("open_background_settings_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Settings,
-                                            contentDescription = null,
-                                            tint = p.rose,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = BackgroundExecutionHelper.getActionButtonLabel(bgStatus),
-                                            color = p.rose,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(p.trackFill)
-                                    .border(1.dp, p.borderBottom, RoundedCornerShape(16.dp))
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "${division.label} • ${selectedCheck?.name ?: "Standard Category"}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = p.textPrimary
-                                )
-                                Text(
-                                    text = "Date: $incidentDate • ${attachedEvidence.size} attachment${if (attachedEvidence.size == 1) "" else "s"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = p.textSecondary
-                                )
-                            }
-                            GlowingPrimaryButton(
-                                onClick = {
-                                    hasSubmitted = true
-                                    showNoEvidenceWarning = false
-                                    showOfflineAutoSubmitConsent = false
-                                    val groupActive = division == ComplianceDivision.ACADEMIC && isGroupReport
-                                    val finalizedMembers = if (groupActive) {
-                                        groupMembers.map { m ->
-                                            if (m.className.isBlank()) m.copy(classId = "NONE", className = "None") else m
-                                        }
-                                    } else {
-                                        emptyList()
-                                    }
-                                    onQueueOfflineAutoSubmit(
-                                        division,
-                                        if (groupActive) "division" else targetType,
-                                        if (groupActive) null else selectedStaff,
-                                        if (groupActive) null else selectedClass,
-                                        if (groupActive) null else selectedSubject,
-                                        operationScope,
-                                        if (division == ComplianceDivision.OPERATIONS) {
-                                            if (operationScope == "Transport") "$selectedBus ($opPersonOrLocation)" else opPersonOrLocation
-                                        } else studentNamesArm,
-                                        opPersonOrLocation,
-                                        selectedCheck,
-                                        incidentDate,
-                                        exceptionText,
-                                        effectText,
-                                        attachedEvidence,
-                                        cleanDraftMedia,
-                                        groupActive,
-                                        finalizedMembers
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("confirm_offline_autosubmit_button")
-                            ) {
-                                Text(
-                                    text = if (bgStatus.hasAnyRestriction) {
-                                        "Queue Anyway (Sends When Reopened)"
-                                    } else {
-                                        "Yes, Auto-Submit When Online"
-                                    },
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    hasSubmitted = true
-                                    showNoEvidenceWarning = false
-                                    showOfflineAutoSubmitConsent = false
-                                    onSaveToOfflineDraft(buildSnapshotDraft(), attachedEvidence)
-                                },
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("save_draft_instead_button")
-                            ) {
-                                Text("Save to Offline Drafts Instead", fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(
-                                onClick = { showOfflineAutoSubmitConsent = false },
-                                modifier = Modifier.align(Alignment.CenterHorizontally)
-                            ) {
-                                Text("Keep Editing", color = p.textSecondary)
-                            }
-                        }
                     }
                 }
             }
         }
     }
 
-    if (showCheckMenu) {
-        var categoryQuery by remember { mutableStateOf("") }
-        val filteredChecks = remember(checks, categoryQuery) {
-            val q = categoryQuery.trim()
-            if (q.isBlank()) checks
-            else checks.filter { chk ->
-                chk.name.contains(q, ignoreCase = true) ||
-                    chk.category.contains(q, ignoreCase = true)
+    if (showStaffMenu) {
+        val isMultiGroup = division == ComplianceDivision.ACADEMIC && isGroupReport
+        val staffCandidates = remember(staffList, division, staffSearch) {
+            val q = staffSearch.trim().lowercase()
+            staffList.filter { it.isActive }.filter { s ->
+                val d = s.department.lowercase()
+                val isAcademic = d.isBlank() || d.contains("academ") || (!d.contains("oper") && !d.contains("disc") && !d.contains("cds"))
+                val qMatch = q.isBlank() || s.name.lowercase().contains(q) || s.staffCode.lowercase().contains(q) || s.staffGroup.lowercase().contains(q)
+                isAcademic && qMatch
             }
         }
-        Dialog(
-            onDismissRequest = { showCheckMenu = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 24.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = if (ext.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
-                border = BorderStroke(1.dp, ext.glassRimStart.copy(alpha = 0.35f)),
-                tonalElevation = 8.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            MicroLabel("Report Classification")
-                            Text(
-                                text = "Compliance Categories",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        IconButton(onClick = { showCheckMenu = false }) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close Compliance Categories",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
+        AlertDialog(
+            onDismissRequest = { showStaffMenu = false },
+            containerColor = if (ext.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = {
+                Text(
+                    if (isMultiGroup) "Select Group Staff (${groupMembers.size})" else "Select Staff Member",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
-                        value = categoryQuery,
-                        onValueChange = { categoryQuery = it },
-                        placeholder = { Text("Search compliance categories...") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
+                        value = staffSearch,
+                        onValueChange = { staffSearch = it },
+                        placeholder = { Text("Search staff by name or code...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
-                            if (categoryQuery.isNotBlank()) {
-                                IconButton(onClick = { categoryQuery = "" }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Clear search",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                            if (staffSearch.isNotBlank()) {
+                                IconButton(onClick = { staffSearch = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear")
                                 }
                             }
                         },
                         singleLine = true,
                         colors = glassFieldColors(),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("compliance_category_search_input")
+                        modifier = Modifier.fillMaxWidth().testTag("staff_picker_search")
+                    )
+
+                    if (staffCandidates.isEmpty()) {
+                        Text(
+                            text = "No active staff match your search.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().height(280.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            itemsIndexed(staffCandidates, key = { idx, s -> "${idx}_${s.id}" }) { _, s ->
+                                val isSelected = if (isMultiGroup) {
+                                    groupMembers.any { it.staffId == s.id }
+                                } else {
+                                    selectedStaff?.id == s.id
+                                }
+                                Surface(
+                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else ext.glassBottom,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (isMultiGroup) {
+                                                groupMembers = if (isSelected) {
+                                                    groupMembers.filterNot { it.staffId == s.id }
+                                                } else {
+                                                    groupMembers + GroupReportMember(
+                                                        staffId = s.id,
+                                                        staffCode = s.staffCode,
+                                                        staffName = s.name,
+                                                        staffGroup = s.staffGroup,
+                                                        role = s.role,
+                                                        classId = selectedClass?.id,
+                                                        className = selectedClass?.name ?: "None",
+                                                        subjectId = selectedSubject?.id,
+                                                        subjectName = selectedSubject?.name ?: "General"
+                                                    )
+                                                }
+                                                formValidationError = null
+                                            } else {
+                                                selectedStaff = s
+                                                formValidationError = null
+                                                showStaffMenu = false
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = s.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = listOfNotNull(s.staffCode.takeIf { it.isNotBlank() }, s.staffGroup.takeIf { it.isNotBlank() }).joinToString(" • "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (isMultiGroup) {
+                                            Checkbox(
+                                                checked = isSelected,
+                                                onCheckedChange = null
+                                            )
+                                        } else if (isSelected) {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showStaffMenu = false }) {
+                    Text(if (isMultiGroup) "Done (${groupMembers.size})" else "Close")
+                }
+            }
+        )
+    }
+
+    if (showCheckMenu) {
+        val filteredChecks = remember(checks, checkSearchQuery) {
+            val q = checkSearchQuery.trim().lowercase()
+            if (q.isBlank()) checks
+            else checks.filter {
+                it.name.lowercase().contains(q) ||
+                    it.category.lowercase().contains(q) ||
+                    it.subSection.lowercase().contains(q)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showCheckMenu = false },
+            containerColor = if (ext.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = { Text("Compliance Categories", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = checkSearchQuery,
+                        onValueChange = { checkSearchQuery = it },
+                        placeholder = { Text("Search compliance categories...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (checkSearchQuery.isNotBlank()) {
+                                IconButton(onClick = { checkSearchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        colors = glassFieldColors(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("category_picker_search")
                     )
 
                     if (filteredChecks.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 28.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "No matching compliance categories found.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = "No matching compliance categories.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
                         LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 380.dp),
+                            modifier = Modifier.fillMaxWidth().height(300.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(
-                                items = filteredChecks,
-                                key = { "${it.id}_${it.name}" }
-                            ) { chk ->
-                                val isSelected = selectedCheck?.id == chk.id && selectedCheck?.name == chk.name
+                            itemsIndexed(filteredChecks, key = { idx, chk -> "${idx}_${chk.id}" }) { _, chk ->
+                                val isSelected = selectedCheck?.name.equals(chk.name, ignoreCase = true)
                                 Surface(
-                                    onClick = {
-                                        selectedCheck = chk
-                                        showCheckMenu = false
-                                        userTouched = true
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                    else ext.glassBottom,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                        else ext.glassRimEnd
-                                    ),
+                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else ext.glassBottom,
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
+                                        .clickable {
+                                            selectedCheck = chk
+                                            showCheckMenu = false
+                                            if (autoFillEnabled && exceptionText.isBlank()) runAutoFill(true)
+                                        }
                                 ) {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
                                             text = chk.name,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.onSurface,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (isSelected) {
+                                            Spacer(Modifier.width(8.dp))
                                             Icon(
-                                                imageVector = Icons.Default.Check,
+                                                Icons.Default.Check,
                                                 contentDescription = "Selected",
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(18.dp)
@@ -2364,8 +1503,11 @@ fun ReportFormSheet(
                         }
                     }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCheckMenu = false }) { Text("Close") }
             }
-        }
+        )
     }
 
     if (showCustomCheckDialog) {
@@ -2380,7 +1522,7 @@ fun ReportFormSheet(
                 OutlinedTextField(
                     value = newCheckName,
                     onValueChange = { newCheckName = it },
-                    label = { Text("Category Name") },
+                    label = { Text("Standard Name") },
                     singleLine = true,
                     colors = glassFieldColors(),
                     shape = RoundedCornerShape(14.dp)
@@ -2397,46 +1539,6 @@ fun ReportFormSheet(
                 ) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showCustomCheckDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showGroupClassDialog) {
-        GroupClassAssignmentDialog(
-            members = groupMembers,
-            classOptions = classDropdownOptions,
-            onApplyAll = { chosen ->
-                groupMembers = groupMembers.map {
-                    it.copy(classId = chosen.id, className = chosen.name)
-                }
-                userTouched = true
-            },
-            onUpdateMemberClass = { staffId, chosen ->
-                groupMembers = groupMembers.map {
-                    if (it.staffId == staffId) it.copy(classId = chosen.id, className = chosen.name) else it
-                }
-                userTouched = true
-            },
-            onDismiss = { showGroupClassDialog = false }
-        )
-    }
-
-    if (showGroupSubjectDialog) {
-        GroupSubjectAssignmentDialog(
-            members = groupMembers,
-            subjectOptions = subjects,
-            onApplyAll = { chosen ->
-                groupMembers = groupMembers.map {
-                    it.copy(subjectId = chosen.id, subjectName = chosen.name)
-                }
-                userTouched = true
-            },
-            onUpdateMemberSubject = { staffId, chosen ->
-                groupMembers = groupMembers.map {
-                    if (it.staffId == staffId) it.copy(subjectId = chosen.id, subjectName = chosen.name) else it
-                }
-                userTouched = true
-            },
-            onDismiss = { showGroupSubjectDialog = false }
         )
     }
 }

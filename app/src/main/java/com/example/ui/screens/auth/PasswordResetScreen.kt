@@ -28,8 +28,12 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,7 +50,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.data.remote.SecretQuestionInfo
 import com.example.ui.components.AtmosphericGlassBackground
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassIconHalo
@@ -60,13 +67,26 @@ import com.example.ui.theme.ComplianceTheme
 fun PasswordResetScreen(
     initialEmail: String = "",
     isLoading: Boolean,
-    onSendResetEmail: (email: String, onSuccess: () -> Unit) -> Unit,
+    onLookupSecretQuestion: (email: String, onResult: (SecretQuestionInfo?, String?) -> Unit) -> Unit,
+    onResetWithSecret: (
+        email: String,
+        secretAnswer: String,
+        newPassword: String,
+        confirmPassword: String,
+        onSuccess: () -> Unit
+    ) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
 
     var email by remember(initialEmail) { mutableStateOf(initialEmail) }
-    var emailSent by remember { mutableStateOf(false) }
+    var secretQuestion by remember { mutableStateOf<String?>(null) }
+    var lookupError by remember { mutableStateOf<String?>(null) }
+    var secretAnswer by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var resetCompleted by remember { mutableStateOf(false) }
     val ext = ComplianceTheme.extended
 
     AtmosphericGlassBackground {
@@ -79,7 +99,7 @@ fun PasswordResetScreen(
         ) {
             SubScreenTopRow(
                 title = "Password Reset",
-                subtitle = "Account recovery options",
+                subtitle = "Appraisal Secret Key recovery",
                 onBack = onBack
             )
 
@@ -97,7 +117,6 @@ fun PasswordResetScreen(
                 ) {
                     GlassIconHalo(icon = Icons.Default.Key, tint = MaterialTheme.colorScheme.primary)
 
-                    // Option 1: Reset via Email
                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 26.dp, contentPadding = 18.dp) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -110,12 +129,12 @@ fun PasswordResetScreen(
                                     .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Email, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             }
                             Column {
-                                MicroLabel("Option 1 • Self Service")
+                                MicroLabel("Shared Appraisal Secret Key")
                                 Text(
-                                    text = "Reset via Institutional Email",
+                                    text = "Reset with Secret Question",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -125,91 +144,203 @@ fun PasswordResetScreen(
 
                         Spacer(Modifier.height(12.dp))
 
-                        if (!emailSent) {
-                            Text(
-                                text = "Enter your registered email address and we will send a secure password recovery link.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            OutlinedTextField(
-                                value = email,
-                                onValueChange = { email = it },
-                                label = { Text("Institutional Email") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                singleLine = true,
-                                colors = glassFieldColors(),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("reset_email_input")
-                            )
-                            Spacer(Modifier.height(16.dp))
-                            GlowingPrimaryButton(
-                                onClick = { onSendResetEmail(email) { emailSent = true } },
-                                enabled = !isLoading && email.contains("@"),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("send_reset_link_button")
-                            ) {
-                                if (isLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Sending Link...")
-                                } else {
-                                    Icon(Icons.Default.Key, contentDescription = null)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Send Reset Link", fontWeight = FontWeight.ExtraBold)
+                        when {
+                            resetCompleted -> {
+                                Surface(
+                                    color = ext.emeraldContainer,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, ext.emerald.copy(alpha = 0.40f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = ext.emerald)
+                                        Column {
+                                            Text(
+                                                text = "Password Reset Successful",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ext.emerald
+                                            )
+                                            Text(
+                                                text = "Use your new password to sign in to Compliance & Appraisal.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                GlowingPrimaryButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Back to Sign In", fontWeight = FontWeight.ExtraBold)
                                 }
                             }
-                        } else {
-                            Surface(
-                                color = ext.emeraldContainer,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, ext.emerald.copy(alpha = 0.40f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+
+                            secretQuestion == null -> {
+                                Text(
+                                    text = "Enter your institutional email to load the secret question shared with your JC-BEST Appraisal account.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                OutlinedTextField(
+                                    value = email,
+                                    onValueChange = {
+                                        email = it
+                                        lookupError = null
+                                    },
+                                    label = { Text("Institutional Email") },
+                                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                    singleLine = true,
+                                    colors = glassFieldColors(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("reset_email_input")
+                                )
+                                if (!lookupError.isNullOrBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = lookupError.orEmpty(),
+                                        color = ext.rose,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Spacer(Modifier.height(16.dp))
+                                GlowingPrimaryButton(
+                                    onClick = {
+                                        lookupError = null
+                                        onLookupSecretQuestion(email) { info, err ->
+                                            if (info != null && info.hasQuestion) {
+                                                secretQuestion = info.secretQuestion
+                                            } else {
+                                                lookupError = err ?: "No Secret Key found for this email."
+                                            }
+                                        }
+                                    },
+                                    enabled = !isLoading && email.contains("@"),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("send_reset_link_button")
                                 ) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = ext.emerald)
-                                    Column {
+                                    if (isLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Checking Secret Key...")
+                                    } else {
+                                        Icon(Icons.Default.Key, contentDescription = null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Load Secret Question", fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                Surface(
+                                    color = ext.glassBottom,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        MicroLabel("Your Secret Question")
                                         Text(
-                                            text = "Recovery Email Dispatched",
+                                            text = secretQuestion.orEmpty(),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = ext.emerald
-                                        )
-                                        Text(
-                                            text = "Check your inbox at $email for your reset instructions.",
-                                            style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            OutlinedButton(
-                                onClick = { onSendResetEmail(email) {} },
-                                enabled = !isLoading,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("resend_reset_link_button")
-                            ) {
-                                Text("Resend Reset Email", fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(12.dp))
+                                OutlinedTextField(
+                                    value = secretAnswer,
+                                    onValueChange = { secretAnswer = it },
+                                    label = { Text("Secret Answer") },
+                                    singleLine = true,
+                                    colors = glassFieldColors(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = newPassword,
+                                    onValueChange = { newPassword = it },
+                                    label = { Text("New Password (min 6 chars)") },
+                                    trailingIcon = {
+                                        IconButton(onClick = { showPassword = !showPassword }) {
+                                            Icon(
+                                                if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = "Toggle password"
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    colors = glassFieldColors(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = confirmPassword,
+                                    onValueChange = { confirmPassword = it },
+                                    label = { Text("Confirm New Password") },
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    colors = glassFieldColors(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(16.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { secretQuestion = null },
+                                        enabled = !isLoading,
+                                        shape = CircleShape,
+                                        modifier = Modifier.height(50.dp)
+                                    ) {
+                                        Text("Back")
+                                    }
+                                    GlowingPrimaryButton(
+                                        onClick = {
+                                            onResetWithSecret(email, secretAnswer, newPassword, confirmPassword) {
+                                                resetCompleted = true
+                                            }
+                                        },
+                                        enabled = !isLoading && secretAnswer.isNotBlank() && newPassword.length >= 6,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        if (isLoading) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        } else {
+                                            Text("Reset Password", fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // Option 2: Contact Compliance Officer
                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 26.dp, contentPadding = 18.dp) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -225,40 +356,21 @@ fun PasswordResetScreen(
                                 Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = ext.amber)
                             }
                             Column {
-                                MicroLabel("Option 2 • Directorate Support")
+                                MicroLabel("Directorate Support")
                                 Text(
-                                    text = "Contact Compliance Officer",
+                                    text = "Need a Secret Key Reset?",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
-
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "If you no longer have access to your institutional inbox, contact a Directorate Administrator or Super Admin to issue a temporary reset credential from the Directorate User Registry.",
+                            text = "If you forgot your secret answer or haven't set one yet, ask an Administrator to reset your Secret Key from the Directorate Users panel.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.height(12.dp))
-                        Surface(
-                            color = ext.glassBottom,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, ext.glassRimEnd),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                MicroLabel("Directorate Helpdesk")
-                                Text(
-                                    text = "compliance@jcbestschools.com",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
                     }
                     Spacer(Modifier.height(16.dp))
                 }

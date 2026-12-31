@@ -2,8 +2,6 @@ package com.example.ui.screens.admin
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,8 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -41,7 +39,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,11 +47,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AcademicDisciplineGroup
 import com.example.data.model.ComplianceReport
 import com.example.data.model.SeverityLevel
 import com.example.data.model.StaffMember
@@ -70,27 +67,11 @@ import com.example.ui.components.glassFieldColors
 import com.example.ui.theme.ComplianceTheme
 import java.util.UUID
 
-private val AcademicStaffRoles = listOf(
-    "Teacher",
-    "Principal",
-    "Vice Principal",
-    "HOD"
-)
-
-private fun normalizeAcademicRole(raw: String?): String {
-    val clean = raw.orEmpty().trim().lowercase()
-    return when {
-        clean.contains("vice") -> "Vice Principal"
-        clean.contains("principal") -> "Principal"
-        clean == "hod" || clean.contains("head") -> "HOD"
-        else -> "Teacher"
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StaffRegisterScreen(
     staffList: List<StaffMember>,
+    academicDisciplineGroups: List<AcademicDisciplineGroup> = emptyList(),
     reports: List<ComplianceReport>,
     onSaveStaff: (StaffMember, Boolean, () -> Unit) -> Unit,
     onToggleArchive: (StaffMember) -> Unit,
@@ -111,10 +92,19 @@ fun StaffRegisterScreen(
     var conflictHolder by remember { mutableStateOf<StaffMember?>(null) }
     var pendingSavePair by remember { mutableStateOf<Pair<StaffMember, Boolean>?>(null) }
 
+    val departmentOptions = remember(academicDisciplineGroups) {
+        if (academicDisciplineGroups.isNotEmpty()) {
+            academicDisciplineGroups.map { it.name }.distinct()
+        } else {
+            listOf("Life Sciences", "Physical Sciences", "Social Sciences", "Languages")
+        }
+    }
+
+    // Staff is strictly Academic only
     val academicStaff = remember(staffList) {
         staffList.filter { s ->
-            !s.department.contains("oper", ignoreCase = true) &&
-                !s.category.equals("Non-Academic", ignoreCase = true)
+            val d = s.department.lowercase()
+            !d.contains("oper") && !d.contains("disc") && !d.contains("cds")
         }
     }
 
@@ -122,8 +112,10 @@ fun StaffRegisterScreen(
         val q = search.trim().lowercase()
         academicStaff.filter { s ->
             val statusOk = if (showArchived) !s.isActive else s.isActive
-            val qOk = q.isBlank() || s.name.lowercase().contains(q) || s.staffCode.lowercase().contains(q) ||
-                s.role.lowercase().contains(q)
+            val qOk = q.isBlank() ||
+                s.name.lowercase().contains(q) ||
+                s.staffCode.lowercase().contains(q) ||
+                s.staffGroup.lowercase().contains(q)
             statusOk && qOk
         }
     }
@@ -137,7 +129,7 @@ fun StaffRegisterScreen(
         ) {
             SubScreenTopRow(
                 title = "Staff Register",
-                subtitle = "${academicStaff.count { it.isActive }} active academic personnel",
+                subtitle = "${academicStaff.count { it.isActive }} active academic staff",
                 onBack = onBack,
                 trailing = {
                     Surface(
@@ -165,7 +157,7 @@ fun StaffRegisterScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SearchInputBar(value = search, onValueChange = { search = it }, placeholder = "Search name, code, or role...")
+                SearchInputBar(value = search, onValueChange = { search = it }, placeholder = "Search name, code, or department...")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(false to "Active Staff", true to "Archived").forEach { (arch, label) ->
                         val selected = showArchived == arch
@@ -197,7 +189,7 @@ fun StaffRegisterScreen(
                     item {
                         EmptyStatePanel(
                             title = "No Staff Found",
-                            subtitle = if (showArchived) "No archived staff records." else "Add a staff member or clear your search filter."
+                            subtitle = if (showArchived) "No archived academic staff records." else "Add an academic staff member or clear your search filter."
                         )
                     }
                 } else {
@@ -222,18 +214,13 @@ fun StaffRegisterScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         MonoCodeText(person.staffCode.ifBlank { "NO-CODE" })
-                                        MicroLabel("Academic")
+                                        MicroLabel(person.staffGroup.ifBlank { "Academic" })
                                     }
                                     Text(
                                         text = person.name,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = person.role.ifBlank { "Teacher" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 SeverityBadge(severity)
@@ -268,15 +255,20 @@ fun StaffRegisterScreen(
     if (showAddEditDialog) {
         var name by remember(editingStaff) { mutableStateOf(editingStaff?.name.orEmpty()) }
         var code by remember(editingStaff) { mutableStateOf(editingStaff?.staffCode.orEmpty()) }
-        var role by remember(editingStaff) { mutableStateOf(normalizeAcademicRole(editingStaff?.role)) }
-        var showRoleMenu by remember(editingStaff) { mutableStateOf(false) }
+        var selectedDept by remember(editingStaff, departmentOptions) {
+            mutableStateOf(
+                editingStaff?.staffGroup?.takeIf { it in departmentOptions }
+                    ?: departmentOptions.firstOrNull().orEmpty()
+            )
+        }
+        var showDeptDropdown by remember { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = { showAddEditDialog = false },
             containerColor = if (ext.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text(if (editingStaff != null) "Edit Academic Staff" else "Register Academic Staff", fontWeight = FontWeight.Bold) },
+            title = { Text(if (editingStaff != null) "Edit Staff Record" else "Register Academic Staff", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(
@@ -286,9 +278,7 @@ fun StaffRegisterScreen(
                         singleLine = true,
                         colors = glassFieldColors(),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("staff_name_input")
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = code,
@@ -297,59 +287,36 @@ fun StaffRegisterScreen(
                         singleLine = true,
                         colors = glassFieldColors(),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("staff_code_input")
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                        OutlinedTextField(
+                            value = selectedDept,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Department") },
+                            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
+                            colors = glassFieldColors(),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(ext.glassBottom)
-                                .border(1.dp, ext.glassRimEnd, RoundedCornerShape(14.dp))
-                                .clickable { showRoleMenu = true }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                .testTag("staff_role_dropdown"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(
-                                    text = "STAFF ROLE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = role,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = "Select staff role",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
+                                .clickable { showDeptDropdown = true }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clickable { showDeptDropdown = true }
+                        )
                         DropdownMenu(
-                            expanded = showRoleMenu,
-                            onDismissRequest = { showRoleMenu = false }
+                            expanded = showDeptDropdown,
+                            onDismissRequest = { showDeptDropdown = false }
                         ) {
-                            AcademicStaffRoles.forEach { option ->
+                            departmentOptions.forEach { deptName ->
                                 DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = option,
-                                            fontWeight = if (option == role) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
+                                    text = { Text(deptName) },
                                     onClick = {
-                                        role = option
-                                        showRoleMenu = false
+                                        selectedDept = deptName
+                                        showDeptDropdown = false
                                     }
                                 )
                             }
@@ -359,7 +326,7 @@ fun StaffRegisterScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = name.isNotBlank() && code.isNotBlank(),
+                    enabled = name.isNotBlank() && code.isNotBlank() && selectedDept.isNotBlank(),
                     onClick = {
                         val isNew = editingStaff == null
                         val model = StaffMember(
@@ -368,13 +335,13 @@ fun StaffRegisterScreen(
                             staffCode = code.trim(),
                             name = name.trim(),
                             category = "Academic",
-                            staffGroup = editingStaff?.staffGroup?.takeIf { it.isNotBlank() } ?: "Languages",
-                            role = role,
+                            staffGroup = selectedDept,
+                            role = selectedDept,
                             department = "Academic",
                             assignedLocation = "",
                             isActive = editingStaff?.isActive ?: true
                         )
-                        val conflict = staffList.firstOrNull {
+                        val conflict = academicStaff.firstOrNull {
                             it.staffCode.equals(model.staffCode, true) && it.id != model.id
                         }
                         if (conflict != null) {
@@ -465,7 +432,7 @@ fun StaffRegisterScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "${staff.department} • ${staff.role}",
+                            text = staff.staffGroup.ifBlank { "Academic" },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

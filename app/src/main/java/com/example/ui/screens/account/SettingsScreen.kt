@@ -1,6 +1,5 @@
 package com.example.ui.screens.account
 
-import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,16 +32,13 @@ import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -62,42 +58,47 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import coil.compose.AsyncImage
 import com.example.data.local.AppPreferencesState
 import com.example.data.model.AccentPalette
 import com.example.data.model.LockPolicy
-import com.example.data.model.MobileAppConfig
-import com.example.data.model.StorageProviderConfig
 import com.example.data.model.ThemePreference
 import com.example.domain.BiometricHelper
 import com.example.ui.components.AtmosphericGlassBackground
-import com.example.ui.components.AvatarFallbackMode
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassIconHalo
 import com.example.ui.components.GlowingPrimaryButton
 import com.example.ui.components.MicroLabel
-import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.SubScreenTopRow
 import com.example.ui.components.VideoStyleChecklistRow
 import com.example.ui.components.glassFieldColors
+import com.example.ui.theme.AmethystAccentDark
+import com.example.ui.theme.AmethystAccentLight
 import com.example.ui.theme.ComplianceTheme
-import com.example.ui.theme.accentPrimaryColor
+import com.example.ui.theme.RoseAccentDark
+import com.example.ui.theme.RoseAccentLight
+import com.example.ui.theme.SapphirePrimaryDark
+import com.example.ui.theme.SapphirePrimaryLight
+import com.example.ui.theme.TangerineDark
+import com.example.ui.theme.TangerineLight
+import com.example.ui.theme.TitaniumAccentDark
+import com.example.ui.theme.TitaniumAccentLight
 import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
     activity: FragmentActivity,
     prefsState: AppPreferencesState,
-    isLoading: Boolean = false,
-    onUploadAvatar: (Uri) -> Unit,
-    onRemoveAvatar: () -> Unit,
-    onSaveDisplayName: (String) -> Unit,
-    onResolveSignedUrl: (suspend (String) -> Result<String>)? = null,
-    onGetMediaHeaders: ((String) -> Map<String, String>)? = null,
+    resolvedAvatarUrl: String = "",
+    hasSecretQuestion: Boolean = false,
+    onOpenSecretKeySettings: (() -> Unit)? = null,
+    onSaveIdentity: (String, String?) -> Unit,
     onSetAutoFill: (Boolean) -> Unit,
     onSetTheme: (ThemePreference) -> Unit,
     onSetAccent: (AccentPalette) -> Unit,
@@ -106,9 +107,6 @@ fun SettingsScreen(
     onVerifyPassword: suspend (String) -> Boolean,
     onSetBiometricsEnabled: (Boolean) -> Unit,
     onNotify: (String, Boolean) -> Unit,
-    onWillLaunchExternalPicker: () -> Unit = {},
-    mobileAppConfig: MobileAppConfig? = null,
-    storageProviderConfig: StorageProviderConfig? = null,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -116,12 +114,14 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val ext = ComplianceTheme.extended
     val session = prefsState.session
-    val currentAvatarPath = session?.avatarUrl?.takeIf { it.isNotBlank() } ?: prefsState.avatarUri
 
     var displayName by remember(prefsState.customDisplayName, session?.displayName) {
         mutableStateOf(
             prefsState.customDisplayName.ifBlank { session?.displayName.orEmpty() }
         )
+    }
+    var localAvatarUri by remember(prefsState.avatarUri, resolvedAvatarUrl) {
+        mutableStateOf(resolvedAvatarUrl.ifBlank { prefsState.avatarUri })
     }
 
     var showBiometricPasswordDialog by remember { mutableStateOf(false) }
@@ -134,7 +134,8 @@ fun SettingsScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onUploadAvatar(uri)
+            localAvatarUri = uri.toString()
+            onSaveIdentity(displayName, uri.toString())
         }
     }
 
@@ -180,65 +181,48 @@ fun SettingsScreen(
                     }
                 }
 
-                // 1. Frosted Profile Identity & Single Unified Avatar Uploader
+                // 1. Frosted Profile Identity
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp, contentPadding = 16.dp) {
                         MicroLabel("Profile Identity")
                         Spacer(Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            ProfileAvatar(
-                                avatarUrl = currentAvatarPath,
-                                displayName = displayName.ifBlank { session?.displayName.orEmpty() },
-                                size = 64.dp,
-                                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                                fallbackMode = AvatarFallbackMode.INITIALS,
-                                onResolveSignedUrl = onResolveSignedUrl,
-                                getAuthHeaders = onGetMediaHeaders,
-                                testTag = "settings_profile_avatar"
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        onWillLaunchExternalPicker()
-                                        avatarPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), CircleShape)
+                                    .clickable {
+                                        avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                     },
-                                    enabled = !isLoading,
-                                    shape = CircleShape,
-                                    modifier = Modifier.testTag("settings_change_avatar_button")
-                                ) {
-                                    Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (currentAvatarPath.isBlank()) "Choose Photo" else "Change Photo")
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (localAvatarUri.isNotBlank()) {
+                                    AsyncImage(
+                                        model = localAvatarUri,
+                                        contentDescription = "Avatar",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 }
-                                if (currentAvatarPath.isNotBlank()) {
-                                    OutlinedButton(
-                                        onClick = onRemoveAvatar,
-                                        enabled = !isLoading,
-                                        shape = CircleShape,
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = ext.rose
-                                        ),
-                                        border = BorderStroke(1.dp, ext.rose.copy(alpha = 0.45f)),
-                                        modifier = Modifier.testTag("settings_remove_avatar_button")
-                                    ) {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Remove Photo")
-                                    }
-                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("settings_change_avatar_button")
+                            ) {
+                                Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Choose Photo")
                             }
                         }
 
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             value = displayName,
                             onValueChange = { displayName = it },
@@ -252,13 +236,12 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         GlowingPrimaryButton(
-                            onClick = { onSaveDisplayName(displayName) },
-                            enabled = !isLoading && displayName.isNotBlank(),
+                            onClick = { onSaveIdentity(displayName, localAvatarUri) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("settings_save_identity_button")
                         ) {
-                            Text("Save Display Name", fontWeight = FontWeight.ExtraBold)
+                            Text("Save Profile Identity", fontWeight = FontWeight.ExtraBold)
                         }
                     }
                 }
@@ -302,14 +285,18 @@ fun SettingsScreen(
                         Spacer(Modifier.height(10.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             AccentPalette.entries.forEach { palette ->
-                                val swatchColor = accentPrimaryColor(palette, ext.isDark)
+                                val swatchColor = when (palette) {
+                                    AccentPalette.SOLAR -> if (ext.isDark) TangerineDark else TangerineLight
+                                    AccentPalette.SAPPHIRE -> if (ext.isDark) SapphirePrimaryDark else SapphirePrimaryLight
+                                    AccentPalette.ROSE -> if (ext.isDark) RoseAccentDark else RoseAccentLight
+                                    AccentPalette.AMETHYST -> if (ext.isDark) AmethystAccentDark else AmethystAccentLight
+                                    AccentPalette.TITANIUM -> if (ext.isDark) TitaniumAccentDark else TitaniumAccentLight
+                                }
                                 val selected = prefsState.accentPalette == palette
                                 Surface(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .clickable { onSetAccent(palette) }
-                                        .testTag("settings_accent_${palette.key}"),
+                                        .clickable { onSetAccent(palette) },
                                     shape = RoundedCornerShape(16.dp),
                                     color = if (selected) swatchColor.copy(alpha = 0.22f) else ext.glassBottom,
                                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -320,7 +307,17 @@ fun SettingsScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        Box(modifier = Modifier.size(16.dp).clip(CircleShape).background(swatchColor))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchColor)
+                                                .border(
+                                                    width = if (selected) 2.dp else 1.dp,
+                                                    color = if (selected) MaterialTheme.colorScheme.onSurface else Color.White.copy(alpha = 0.35f),
+                                                    shape = CircleShape
+                                                )
+                                        )
                                         Text(
                                             text = palette.label,
                                             style = MaterialTheme.typography.labelSmall,
@@ -345,15 +342,38 @@ fun SettingsScreen(
                         icon = Icons.Default.AutoAwesome,
                         iconTint = ext.solarGold,
                         title = "Auto-Fill Templates",
-                        subtitle = "Show Auto-Fill button in report form (tap button to fill manually)",
-                        selected = prefsState.autoFillEnabled,
-                        onClick = { onSetAutoFill(!prefsState.autoFillEnabled) }
+                        subtitle = "Populate standard exception & effect narratives automatically",
+                        selected = prefsState.autoFillEnabled
                     ) {
                         Switch(
                             checked = prefsState.autoFillEnabled,
                             onCheckedChange = onSetAutoFill,
                             modifier = Modifier.testTag("settings_autofill_switch")
                         )
+                    }
+                }
+
+                if (onOpenSecretKeySettings != null) {
+                    item {
+                        VideoStyleChecklistRow(
+                            icon = Icons.Default.Lock,
+                            iconTint = if (hasSecretQuestion) ext.emerald else ext.amber,
+                            title = "Appraisal Secret Key & Password",
+                            subtitle = if (hasSecretQuestion) {
+                                "Configured — shared for password resets across both apps"
+                            } else {
+                                "Not set yet — tap to configure recovery question"
+                            },
+                            selected = hasSecretQuestion,
+                            onClick = onOpenSecretKeySettings
+                        ) {
+                            Text(
+                                text = if (hasSecretQuestion) "Set" else "Setup",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (hasSecretQuestion) ext.emerald else ext.amber
+                            )
+                        }
                     }
                 }
 
@@ -433,79 +453,6 @@ fun SettingsScreen(
                                         contentDescription = "Selected",
                                         tint = if (ext.isDark) Color(0xFF0A0C10) else Color.White,
                                         modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 5. Cloud Storage & Dynamic APK Update Info (Server-Managed)
-                if (mobileAppConfig != null && mobileAppConfig.downloadUrl.isNotBlank()) {
-                    item {
-                        GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp, contentPadding = 16.dp) {
-                            MicroLabel("Mobile Release Channel")
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = if (mobileAppConfig.latestVersion.isNotBlank()) {
-                                    "JC-Best Compliance APK v${mobileAppConfig.latestVersion}"
-                                } else {
-                                    "Official Directorate APK Download"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (mobileAppConfig.releaseNotes.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = mobileAppConfig.releaseNotes,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        activity.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(mobileAppConfig.downloadUrl))
-                                        )
-                                    }.onFailure {
-                                        onNotify("Unable to open release download link.", true)
-                                    }
-                                },
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("settings_download_apk_button")
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Check / Download APK Release", fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                if (storageProviderConfig != null) {
-                    item {
-                        GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 22.dp, contentPadding = 14.dp) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.CloudDone,
-                                    contentDescription = null,
-                                    tint = ext.emerald,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column {
-                                    MicroLabel("Unified Evidence Storage")
-                                    Text(
-                                        text = "${storageProviderConfig.bucketName} • Private B2 Proxy Sync",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
