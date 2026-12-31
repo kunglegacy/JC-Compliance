@@ -9,4 +9,7 @@
     <files-path
         name="draft_media"
         path="draft_media/" />
+    <external-files-path
+        name="ext_downloads"
+        path="Download/" />
 </paths>

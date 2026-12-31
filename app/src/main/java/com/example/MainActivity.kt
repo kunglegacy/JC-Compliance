@@ -1,25 +1,15 @@
 package com.example
 
-import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.graphics.RenderEffect
-import android.graphics.Shader
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.core.content.ContextCompat
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -30,7 +20,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,13 +32,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,39 +45,28 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.Assignment
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -103,71 +78,77 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.data.model.ComplianceDivision
-import com.example.data.model.ReportFormDraft
-import com.example.data.model.ReportFormMode
-import com.example.data.model.ReportResolutionStatus
 import com.example.data.model.ReportScope
-import com.example.domain.ComplianceNotificationHelper
-import com.example.domain.MediaCacheManager
+import com.example.domain.AppUpdateManager
+import com.example.domain.DownloadState
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.LivingAtmosphericBackground
+import kotlinx.coroutines.launch
 import com.example.ui.components.NativeLoadingBar
 import com.example.ui.components.complianceGlassCard
 import com.example.ui.screens.account.AccountScreen
 import com.example.ui.screens.account.ChangePasswordScreen
 import com.example.ui.screens.account.SettingsScreen
 import com.example.ui.screens.admin.AdminScreen
-import com.example.ui.screens.analytics.AnalyticsScreen
+import com.example.ui.screens.admin.OfficerAnalyticsScreen
 import com.example.ui.screens.auth.LoginScreen
 import com.example.ui.screens.auth.PasswordResetScreen
 import com.example.ui.screens.dashboard.OverviewScreen
 import com.example.ui.screens.exceptions.AdminExceptionFeedback
 import com.example.ui.screens.exceptions.ExceptionsScreen
+import com.example.data.model.ReportResolutionStatus
 import com.example.ui.screens.reports.ReportDetailSheet
 import com.example.ui.screens.reports.ReportFormSheet
 import com.example.ui.screens.reports.ReportsScreen
 import com.example.ui.screens.security.AppLockScreen
 import com.example.ui.screens.security.DeviceSetupScreen
 import com.example.ui.theme.JCBestTheme
-import com.example.ui.theme.LocalBottomFooterClearance
 import com.example.ui.theme.LocalCompliancePalette
 import com.example.ui.viewmodel.AuthScreenMode
 import com.example.ui.viewmodel.ComplianceViewModel
-import java.io.File
 
 class MainActivity : FragmentActivity() {
 
     private val viewModel: ComplianceViewModel by viewModels()
+    private val updateManager: AppUpdateManager by lazy { AppUpdateManager(applicationContext) }
+
+    override fun onResume() {
+        super.onResume()
+        if (updateManager.hasPendingPermissionInstall) {
+            updateManager.resumePendingInstallIfPermitted()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        MediaCacheManager.ensureInitialized(this)
+        PackageReplacedReceiver.ensureChannel(this)
         enableEdgeToEdge()
-        handleNotificationIntent(intent)
 
         setContent {
             val prefsState by viewModel.preferencesState.collectAsStateWithLifecycle()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val drafts by viewModel.drafts.collectAsStateWithLifecycle()
+            val availableUpdate by updateManager.availableUpdate.collectAsStateWithLifecycle()
+            val downloadState by updateManager.downloadState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(prefsState.supabaseConfig.url, prefsState.supabaseConfig.anonKey) {
+                if (prefsState.supabaseConfig.isConfigured) {
+                    updateManager.checkForUpdate(prefsState.supabaseConfig)
+                }
+            }
 
             JCBestTheme(
                 themePreference = prefsState.themePreference,
@@ -180,23 +161,33 @@ class MainActivity : FragmentActivity() {
                     uiState = uiState,
                     drafts = drafts
                 )
+                availableUpdate?.let { update ->
+                    AppUpdateDialog(
+                        update = update,
+                        downloadState = downloadState,
+                        onUpdateNow = {
+                            lifecycleScope.launch {
+                                updateManager.downloadAndInstall(update)
+                            }
+                        },
+                        onRetryInstall = {
+                            val file = when (downloadState) {
+                                is DownloadState.ReadyToInstall -> (downloadState as DownloadState.ReadyToInstall).apkFile
+                                is DownloadState.NeedsPermission -> (downloadState as DownloadState.NeedsPermission).apkFile
+                                else -> null
+                            }
+                            if (file != null) {
+                                updateManager.triggerInstall(file)
+                            } else {
+                                lifecycleScope.launch {
+                                    updateManager.downloadAndInstall(update)
+                                }
+                            }
+                        },
+                        onDismiss = { updateManager.dismissUpdate() }
+                    )
+                }
             }
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleNotificationIntent(intent)
-    }
-
-    private fun handleNotificationIntent(intent: Intent?) {
-        val targetTab = intent?.getStringExtra(ComplianceNotificationHelper.EXTRA_TARGET_TAB)
-        val reportId = intent?.getStringExtra(ComplianceNotificationHelper.EXTRA_REPORT_ID)
-        if (!targetTab.isNullOrBlank() || !reportId.isNullOrBlank()) {
-            viewModel.handleNotificationNavigation(targetTab, reportId)
-            intent?.removeExtra(ComplianceNotificationHelper.EXTRA_TARGET_TAB)
-            intent?.removeExtra(ComplianceNotificationHelper.EXTRA_REPORT_ID)
         }
     }
 }
@@ -211,7 +202,7 @@ private val FooterItems = listOf(
     FooterNavItem("dashboard", "Overview", Icons.Rounded.Dashboard),
     FooterNavItem("my-exceptions", "Exception", Icons.Rounded.ReportProblem),
     FooterNavItem("reports", "Reports", Icons.Rounded.Assignment),
-    FooterNavItem("analytics", "Analysis", Icons.Rounded.Analytics),
+    FooterNavItem("officer_stats", "Officers", Icons.Rounded.Assessment),
     FooterNavItem("account", "Account", Icons.Rounded.Person)
 )
 
@@ -228,20 +219,6 @@ private fun JCBestComplianceRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     var resetPrefillEmail by remember { mutableStateOf("") }
     var initialReportsScope by remember { mutableStateOf(ReportScope.ALL) }
-
-    // System Lifecycle Observer for immediate & 24-hour App Lock enforcement
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, activity) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded(activity.isChangingConfigurations)
-                Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     // System Connectivity Observer
     DisposableEffect(context) {
@@ -308,21 +285,14 @@ private fun JCBestComplianceRoot(
                             resetPrefillEmail = typedEmail
                             viewModel.setAuthMode(AuthScreenMode.PASSWORD_RESET)
                         },
-                        supabaseConfig = prefsState.supabaseConfig,
-                        rememberedEmail = prefsState.rememberedEmail,
-                        rememberedDisplayName = prefsState.rememberedDisplayName,
-                        rememberedAvatarUri = prefsState.rememberedAvatarUri,
-                        onSaveSupabaseConfig = viewModel::saveSupabaseConfig,
-                        activity = activity,
-                        biometricsQuickLoginAvailable = viewModel.hasBiometricQuickLogin(prefsState.rememberedEmail),
-                        onBiometricSignIn = viewModel::signInWithBiometrics,
-                        onSwitchAccount = viewModel::switchRememberedAccount
+                        onSetTheme = viewModel::setThemePreference
                     )
 
                     AuthScreenMode.PASSWORD_RESET -> PasswordResetScreen(
                         initialEmail = resetPrefillEmail,
                         isLoading = uiState.isLoading,
-                        onSendResetEmail = viewModel::sendPasswordResetEmail,
+                        onLookupSecretQuestion = viewModel::fetchSecretQuestionForReset,
+                        onResetWithSecret = viewModel::resetPasswordWithSecret,
                         onBack = { viewModel.setAuthMode(AuthScreenMode.LOGIN) }
                     )
                 }
@@ -358,10 +328,7 @@ private fun JCBestComplianceRoot(
     }
 
     // App Lock Security Gate
-    val showAppLock = remember(prefsState, uiState.lockCheckNonce) {
-        viewModel.shouldShowAppLock(prefsState)
-    }
-    if (showAppLock) {
+    if (viewModel.shouldShowAppLock(prefsState)) {
         Scaffold(
             containerColor = p.bgBase,
             contentColor = p.textPrimary,
@@ -390,27 +357,6 @@ private fun JCBestComplianceRoot(
         return
     }
 
-    // Android 13+ Native Push Notification Permission Request (only once signed in & unlocked)
-    var notificationPermissionPrompted by remember(session.userId) { mutableStateOf(false) }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        viewModel.setAwaitingExternalActivity(false)
-    }
-    LaunchedEffect(session.userId, showAppLock, notificationPermissionPrompted) {
-        if (!showAppLock && !notificationPermissionPrompted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationPermissionPrompted = true
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                viewModel.setAwaitingExternalActivity(true)
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
-
     // Back handler returns from secondary tabs to Overview
     BackHandler(enabled = uiState.activeTab != "dashboard" && uiState.accountSubScreen == null) {
         viewModel.setActiveTab("dashboard")
@@ -419,13 +365,11 @@ private fun JCBestComplianceRoot(
     val showDock = uiState.accountSubScreen == null
     val visibleFooterItems = remember(session.role) {
         if (session.role.isAdminOrAbove) FooterItems
-        else FooterItems.filterNot { it.route == "reports" }
+        else FooterItems.filterNot { it.route == "reports" || it.route == "officer_stats" }
     }
-    val myOwnReports = remember(uiState.reports, session.userId) {
-        uiState.reports.filter { it.reportedBy.equals(session.userId, ignoreCase = true) }
-    }
-    val analyticsReports = remember(uiState.reports, session.role, myOwnReports) {
-        if (session.role.isAdminOrAbove) uiState.reports else myOwnReports
+    val scopedReports = remember(uiState.reports, session.role, session.userId) {
+        if (session.role.isAdminOrAbove) uiState.reports
+        else uiState.reports.filter { it.reportedBy.equals(session.userId, ignoreCase = true) }
     }
 
     LaunchedEffect(session.role, uiState.activeTab, uiState.accountSubScreen) {
@@ -433,7 +377,7 @@ private fun JCBestComplianceRoot(
             if (uiState.accountSubScreen == "admin") {
                 viewModel.setAccountSubScreen(null)
             }
-            if (uiState.activeTab == "reports") {
+            if (uiState.activeTab == "reports" || uiState.activeTab == "officer_stats") {
                 viewModel.setActiveTab("dashboard")
             }
         }
@@ -442,29 +386,7 @@ private fun JCBestComplianceRoot(
     // Adaptive Edge-to-Edge Shell: Frosted Glass Bottom Dock on phone, Glass NavigationRail on tablet
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 640.dp
-        val isCompactHeight = maxHeight < 680.dp
-        val density = LocalDensity.current
-        var measuredDockHeightPx by remember { mutableIntStateOf(0) }
-        val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val fallbackDockDp = navBarBottomDp + if (isCompactHeight) 82.dp else 94.dp
-        val effectiveDockDp = if (!useRail && showDock) {
-            if (measuredDockHeightPx > 0) with(density) { measuredDockHeightPx.toDp() }
-            else fallbackDockDp
-        } else {
-            navBarBottomDp
-        }
-        val bottomFooterClearance = if (!useRail && showDock) {
-            effectiveDockDp + 24.dp
-        } else {
-            navBarBottomDp + 24.dp
-        }
-        val snackbarBottomPadding = if (!useRail && showDock) {
-            (effectiveDockDp - navBarBottomDp + 8.dp).coerceAtLeast(80.dp)
-        } else {
-            16.dp
-        }
 
-        CompositionLocalProvider(LocalBottomFooterClearance provides bottomFooterClearance) {
         Box(modifier = Modifier.fillMaxSize()) {
             Row(modifier = Modifier.fillMaxSize()) {
                 if (useRail && showDock) {
@@ -508,12 +430,10 @@ private fun JCBestComplianceRoot(
                         uiState.accountSubScreen == "settings" -> SettingsScreen(
                             activity = activity,
                             prefsState = prefsState,
-                            isLoading = uiState.isLoading,
-                            onUploadAvatar = viewModel::uploadProfileAvatar,
-                            onRemoveAvatar = viewModel::removeProfileAvatar,
-                            onSaveDisplayName = viewModel::saveProfileDisplayName,
-                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl,
-                            onGetMediaHeaders = viewModel::getMediaRequestHeaders,
+                            resolvedAvatarUrl = uiState.resolvedAvatarUrl,
+                            hasSecretQuestion = uiState.hasSecretQuestion,
+                            onOpenSecretKeySettings = { viewModel.setAccountSubScreen("change_password") },
+                            onSaveIdentity = viewModel::saveProfileIdentity,
                             onSetAutoFill = viewModel::setAutoFillEnabled,
                             onSetTheme = viewModel::setThemePreference,
                             onSetAccent = viewModel::setAccentPalette,
@@ -522,15 +442,16 @@ private fun JCBestComplianceRoot(
                             onVerifyPassword = viewModel::verifyPasswordForSecurityAction,
                             onSetBiometricsEnabled = viewModel::setBiometricsEnabled,
                             onNotify = viewModel::notifyMessage,
-                            onWillLaunchExternalPicker = { viewModel.setAwaitingExternalActivity(true) },
-                            mobileAppConfig = uiState.mobileAppConfig,
-                            storageProviderConfig = uiState.storageProviderConfig,
                             onBack = { viewModel.setAccountSubScreen(null) }
                         )
 
                         uiState.accountSubScreen == "change_password" -> ChangePasswordScreen(
                             isLoading = uiState.isLoading,
+                            mySecretQuestion = uiState.mySecretQuestion,
+                            hasSecretQuestion = uiState.hasSecretQuestion,
+                            onChangePasswordWithSecret = viewModel::changePasswordWithSecret,
                             onChangePassword = viewModel::changePassword,
+                            onSaveSecretQuestion = viewModel::saveMySecretQuestion,
                             onForgotPassword = { viewModel.setAccountSubScreen("password_reset") },
                             onBack = { viewModel.setAccountSubScreen(null) }
                         )
@@ -538,48 +459,42 @@ private fun JCBestComplianceRoot(
                         uiState.accountSubScreen == "password_reset" -> PasswordResetScreen(
                             initialEmail = session.email,
                             isLoading = uiState.isLoading,
-                            onSendResetEmail = viewModel::sendPasswordResetEmail,
+                            onLookupSecretQuestion = viewModel::fetchSecretQuestionForReset,
+                            onResetWithSecret = viewModel::resetPasswordWithSecret,
                             onBack = { viewModel.setAccountSubScreen("change_password") }
                         )
 
-                        uiState.accountSubScreen == "admin" && session.role.isAdminOrAbove -> AdminScreen(
+                        uiState.accountSubScreen == "admin" && session.role.isSuperAdmin -> AdminScreen(
                             subScreen = uiState.adminSubScreen,
                             userRole = session.role,
                             reports = uiState.reports,
                             staffList = uiState.staffList,
-                            classes = uiState.classes,
-                            subjects = uiState.subjects,
-                            classesSyncedFromSupabase = uiState.classesSyncedFromSupabase,
-                            subjectsSyncedFromSupabase = uiState.subjectsSyncedFromSupabase,
-                            supabaseUrl = prefsState.supabaseConfig.url,
+                            academicDisciplineGroups = uiState.academicDisciplineGroups,
                             directorateUsers = uiState.directorateUsers,
+                            userSecretStatusMap = uiState.userSecretStatusMap,
                             settings = uiState.systemSettings,
                             isLoading = uiState.isLoading,
-                            isRefreshing = uiState.isRefreshing,
                             onNavigateSubScreen = viewModel::setAdminSubScreen,
                             onBackToAccount = { viewModel.setAccountSubScreen(null) },
                             onSaveStaff = viewModel::saveStaffMember,
                             onToggleStaffArchive = viewModel::toggleStaffArchive,
                             onReassignStaffConflict = viewModel::reassignConflictingStaffCodeAndSave,
                             onArchiveStaffConflict = viewModel::archiveConflictingStaffAndSave,
-                            onRefreshClassesAndSubjects = { viewModel.refreshClassesAndSubjectsFromSupabase(silent = false) },
-                            onSaveClass = viewModel::saveClassroom,
-                            onSaveSubject = viewModel::saveSubjectItem,
                             onSelectReport = viewModel::openReportDetail,
                             onUpdateUserRole = viewModel::updateUserRole,
                             onToggleUserStatus = viewModel::toggleUserStatus,
-                            onUpdateUserName = viewModel::updateUserName,
+                            onUpdateUserEmail = viewModel::updateUserEmail,
                             onForceResetUserPassword = viewModel::forceResetUserPassword,
+                            onResetUserSecretKey = viewModel::adminResetUserSecretKey,
+                            onDeleteUser = viewModel::deleteUser,
                             onProvisionUser = viewModel::provisionUser,
                             onSaveSystemSettings = viewModel::saveSystemSettings,
-                            onPurgeEvidenceBucket = viewModel::purgeEvidenceBucket,
-                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl,
-                            onGetMediaHeaders = viewModel::getMediaRequestHeaders
+                            onPurgeEvidenceBucket = viewModel::purgeEvidenceBucket
                         )
 
                         uiState.activeTab == "dashboard" -> OverviewScreen(
                             displayName = prefsState.customDisplayName.ifBlank { session.displayName },
-                            reports = myOwnReports,
+                            reports = scopedReports,
                             staffList = uiState.staffList,
                             settings = uiState.systemSettings,
                             selectedTerm = uiState.selectedTerm,
@@ -588,33 +503,48 @@ private fun JCBestComplianceRoot(
                             onRefresh = { viewModel.refreshAllData(silent = false) },
                             onNewReport = { viewModel.openNewReportForm() },
                             onSelectReport = viewModel::openReportDetail,
-                            onNavigateToDivision = { _ ->
-                                viewModel.setActiveTab("my-exceptions")
+                            onNavigateToDivision = { div ->
+                                if (session.role.isAdminOrAbove) {
+                                    initialReportsScope = when (div) {
+                                        ComplianceDivision.ACADEMIC -> ReportScope.ACADEMIC
+                                        ComplianceDivision.OPERATIONS -> ReportScope.MAINTENANCE
+                                        ComplianceDivision.CDS -> ReportScope.CDS
+                                        ComplianceDivision.DISCIPLINE -> ReportScope.DISCIPLINE
+                                    }
+                                    viewModel.setActiveTab("reports")
+                                } else {
+                                    viewModel.setActiveTab("my-exceptions")
+                                }
                             },
                             userRole = session.role,
                             currentUserId = session.userId,
-                            avatarUri = session.avatarUrl.ifBlank { prefsState.avatarUri },
-                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl,
-                            onGetMediaHeaders = viewModel::getMediaRequestHeaders,
-                            onOpenProfileSettings = { viewModel.setAccountSubScreen("settings") }
+                            avatarUri = uiState.resolvedAvatarUrl.ifBlank { prefsState.avatarUri },
+                            notifications = uiState.notifications,
+                            onMarkNotificationRead = viewModel::markNotificationRead,
+                            onMarkAllNotificationsRead = viewModel::markAllNotificationsRead,
+                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl
                         )
 
                         uiState.activeTab == "my-exceptions" -> {
-                            val adminFeedbackByReportId = remember(myOwnReports) {
-                                myOwnReports.associate { r ->
-                                    r.id to AdminExceptionFeedback(
-                                        resolutionNote = r.resolutionNotes,
-                                        evidenceNotes = r.evidenceNotes,
-                                        isRejected = r.status == ReportResolutionStatus.REJECTED ||
-                                            r.status == ReportResolutionStatus.ACTION_REQUIRED,
-                                        isPending = r.isPending
-                                    )
-                                }
+                            val feedbackMap = remember(scopedReports) {
+                                scopedReports.mapNotNull { r ->
+                                    if (!r.resolutionNotes.isNullOrBlank() || r.status == ReportResolutionStatus.REJECTED) {
+                                        r.id to AdminExceptionFeedback(
+                                            resolutionNote = r.resolutionNotes,
+                                            isRejected = r.status == ReportResolutionStatus.REJECTED
+                                        )
+                                    } else null
+                                }.toMap()
                             }
                             ExceptionsScreen(
                                 currentUserId = session.userId,
-                                reports = myOwnReports,
+                                reports = scopedReports,
                                 drafts = drafts,
+                                uploadStage = uiState.uploadStage,
+                                uploadProgressPercent = uiState.uploadProgressPercent,
+                                uploadProgressLabel = uiState.uploadProgressLabel,
+                                selectedTerm = uiState.selectedTerm,
+                                onSelectTerm = viewModel::setSelectedTerm,
                                 onNewException = { viewModel.openNewReportForm() },
                                 onConvertDraft = { draft -> viewModel.openNewReportForm(draft) },
                                 onDeleteDraft = viewModel::deleteDraft,
@@ -645,31 +575,8 @@ private fun JCBestComplianceRoot(
                                     )
                                 },
                                 onSelectReport = viewModel::openReportDetail,
-                                onAddDraftMedia = { draft, pathOrUri, mediaType, _ ->
-                                    if (pathOrUri.startsWith("/")) {
-                                        viewModel.addMediaFileToDraft(draft.id, File(pathOrUri), mediaType)
-                                    } else {
-                                        viewModel.addMediaUriToDraft(draft.id, Uri.parse(pathOrUri), mediaType)
-                                    }
-                                },
-                                onRemoveDraftMedia = { draft, mediaId ->
-                                    viewModel.removeMediaItemFromDraft(draft.id, mediaId)
-                                },
-                                onConvertDraftWithMedia = { draft, selected ->
-                                    viewModel.openNewReportForm(draft, selected)
-                                },
-                                onOpenEditForm = viewModel::openEditReportForm,
-                                savedFormDraft = uiState.savedFormDraft,
-                                onResumeFormDraft = viewModel::resumeSavedReportDraft,
-                                onClearFormDraft = viewModel::clearInProgressReportDraft,
-                                adminFeedbackByReportId = adminFeedbackByReportId,
-                                onShowLimitWarning = { msg -> viewModel.notifyMessage(msg, isError = true) },
-                                onWillLaunchExternalPicker = { viewModel.setAwaitingExternalActivity(true) },
-                                isOnline = uiState.isOnline,
-                                onAddOfflineFormDraft = { viewModel.openNewOfflineDraftForm() },
-                                onEditFormDraft = viewModel::openEditOfflineFormDraft,
-                                onCancelQueuedDraft = { draft -> viewModel.cancelQueuedDraft(draft.id) },
-                                onRetryQueuedSubmissions = viewModel::flushQueuedSubmissionsIfOnline
+                                onEditSubmittedException = viewModel::quickUpdateSubmittedException,
+                                adminFeedbackByReportId = feedbackMap
                             )
                         }
 
@@ -679,43 +586,36 @@ private fun JCBestComplianceRoot(
                             selectedTerm = uiState.selectedTerm,
                             initialScope = initialReportsScope,
                             onSelectTerm = viewModel::setSelectedTerm,
-                            onGenerateReport = viewModel::exportOfficialReport,
+                            onExportPdf = { scope, term ->
+                                viewModel.exportOfficialPdf(scope, term)
+                            },
+                            onExportDocx = { scope, term ->
+                                viewModel.exportOfficialDocx(scope, term)
+                            },
                             onSelectReport = viewModel::openReportDetail
                         )
 
-                        uiState.activeTab == "analytics" -> AnalyticsScreen(
-                            reports = analyticsReports,
-                            staffList = uiState.staffList,
-                            snapshots = uiState.termSnapshots,
-                            systemSettings = uiState.systemSettings,
-                            selectedTerm = uiState.selectedTerm,
-                            isRefreshing = uiState.isRefreshing,
-                            onSelectTerm = viewModel::setSelectedTerm,
-                            onSyncDatabase = { viewModel.refreshAllData(silent = false) },
-                            onExportReport = { scope, format, term, start, end ->
-                                viewModel.exportAnalyticsReport(scope, format, term, start, end)
-                            },
-                            userRole = session.role,
-                            currentUserId = session.userId
+                        uiState.activeTab == "officer_stats" && session.role.isAdminOrAbove -> OfficerAnalyticsScreen(
+                            reports = uiState.reports,
+                            onBack = null
                         )
 
                         uiState.activeTab == "account" -> AccountScreen(
                             session = session,
                             displayName = prefsState.customDisplayName.ifBlank { session.displayName },
-                            avatarUri = session.avatarUrl.ifBlank { prefsState.avatarUri },
+                            avatarUri = uiState.resolvedAvatarUrl.ifBlank { prefsState.avatarUri },
                             settings = uiState.systemSettings,
-                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl,
-                            onGetMediaHeaders = viewModel::getMediaRequestHeaders,
                             onOpenSettings = { viewModel.setAccountSubScreen("settings") },
                             onOpenChangePassword = { viewModel.setAccountSubScreen("change_password") },
                             onOpenAdminPanel = { viewModel.setAccountSubScreen("admin") },
+                            onOpenOfficerStats = { viewModel.setActiveTab("officer_stats") },
                             onLockAppNow = viewModel::lockAppNow,
                             onSignOut = viewModel::signOut
                         )
 
                         else -> OverviewScreen(
                             displayName = prefsState.customDisplayName.ifBlank { session.displayName },
-                            reports = myOwnReports,
+                            reports = scopedReports,
                             staffList = uiState.staffList,
                             settings = uiState.systemSettings,
                             selectedTerm = uiState.selectedTerm,
@@ -724,15 +624,26 @@ private fun JCBestComplianceRoot(
                             onRefresh = { viewModel.refreshAllData(silent = false) },
                             onNewReport = { viewModel.openNewReportForm() },
                             onSelectReport = viewModel::openReportDetail,
-                            onNavigateToDivision = { _ ->
-                                viewModel.setActiveTab("my-exceptions")
+                            onNavigateToDivision = { div ->
+                                if (session.role.isAdminOrAbove) {
+                                    initialReportsScope = when (div) {
+                                        ComplianceDivision.ACADEMIC -> ReportScope.ACADEMIC
+                                        ComplianceDivision.OPERATIONS -> ReportScope.MAINTENANCE
+                                        ComplianceDivision.CDS -> ReportScope.CDS
+                                        ComplianceDivision.DISCIPLINE -> ReportScope.DISCIPLINE
+                                    }
+                                    viewModel.setActiveTab("reports")
+                                } else {
+                                    viewModel.setActiveTab("my-exceptions")
+                                }
                             },
                             userRole = session.role,
                             currentUserId = session.userId,
-                            avatarUri = session.avatarUrl.ifBlank { prefsState.avatarUri },
-                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl,
-                            onGetMediaHeaders = viewModel::getMediaRequestHeaders,
-                            onOpenProfileSettings = { viewModel.setAccountSubScreen("settings") }
+                            avatarUri = uiState.resolvedAvatarUrl.ifBlank { prefsState.avatarUri },
+                            notifications = uiState.notifications,
+                            onMarkNotificationRead = viewModel::markNotificationRead,
+                            onMarkAllNotificationsRead = viewModel::markAllNotificationsRead,
+                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl
                         )
                     }
 
@@ -742,70 +653,8 @@ private fun JCBestComplianceRoot(
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .displayCutoutPadding()
                     ) {
                         NativeLoadingBar(visible = uiState.isLoading || uiState.isRefreshing)
-
-                        val bgSubmissionLabel = uiState.compressionLabel?.takeIf { it.isNotBlank() }
-                        if (!uiState.showReportForm && bgSubmissionLabel != null) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                                    .complianceGlassCard(16.dp)
-                                    .border(1.dp, p.tangerine.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                                    .testTag("background_submission_banner"),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CloudUpload,
-                                            contentDescription = null,
-                                            tint = p.tangerine,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = bgSubmissionLabel,
-                                            color = p.textPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    uiState.compressionProgress?.let { prog ->
-                                        Text(
-                                            text = "${(prog.coerceIn(0f, 1f) * 100).toInt()}%",
-                                            color = p.tangerine,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                                val progressVal = uiState.compressionProgress
-                                if (progressVal != null) {
-                                    LinearProgressIndicator(
-                                        progress = { progressVal.coerceIn(0f, 1f) },
-                                        color = p.tangerine,
-                                        trackColor = p.trackFill,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(4.dp)
-                                            .clip(CircleShape)
-                                    )
-                                }
-                            }
-                        }
 
                         if (!uiState.isOnline) {
                             Row(
@@ -826,7 +675,7 @@ private fun JCBestComplianceRoot(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Offline Mode — Viewing cached data. Draft or queue reports anytime.",
+                                    text = "Offline Mode — Capture drafts locally and sync later.",
                                     color = p.textPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -842,14 +691,11 @@ private fun JCBestComplianceRoot(
                         FloatingGlassBottomDock(
                             items = visibleFooterItems,
                             activeTab = uiState.activeTab,
-                            compactHeight = isCompactHeight,
                             onSelectTab = { route ->
                                 initialReportsScope = ReportScope.ALL
                                 viewModel.setActiveTab(route)
                             },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .onSizeChanged { measuredDockHeightPx = it.height }
+                            modifier = Modifier.align(Alignment.BottomCenter)
                         )
                     }
 
@@ -860,10 +706,8 @@ private fun JCBestComplianceRoot(
                             .align(Alignment.BottomCenter)
                             .navigationBarsPadding()
                             .padding(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 16.dp,
-                                bottom = snackbarBottomPadding
+                                horizontal = 16.dp,
+                                vertical = if (!useRail && showDock) 94.dp else 16.dp
                             )
                     ) { data ->
                         GlassSnackbar(
@@ -874,28 +718,17 @@ private fun JCBestComplianceRoot(
 
                     // Global Report Detail Sheet
                     uiState.selectedReportForDetail?.let { detailReport ->
-                        val isArchiveOrAdminView = uiState.activeTab == "reports" || uiState.accountSubScreen == "admin"
-                        val isOwnReport = detailReport.reportedBy.equals(session.userId, ignoreCase = true)
-                        val showEditButton = session.role.isSuperAdmin || (!isArchiveOrAdminView && isOwnReport)
                         ReportDetailSheet(
                             report = detailReport,
                             userRole = session.role,
                             customChecks = allCustomChecks,
-                            showEditButton = showEditButton,
-                            isOwnReport = isOwnReport,
                             onDismiss = { viewModel.openReportDetail(null) },
                             onToggleSeen = viewModel::toggleSeenStatus,
                             onUpdateResolution = viewModel::updateResolution,
                             onRemapCheck = viewModel::remapReportCheck,
                             onEdit = viewModel::openEditReportForm,
                             onDelete = viewModel::deleteReport,
-                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl,
-                            onResolveCachedFile = viewModel::resolveCachedEvidenceFile,
-                            onResolveMediaHeaders = viewModel::getMediaRequestHeaders,
-                            onDownloadEvidence = { storedPath, fileName ->
-                                viewModel.downloadAndOpenEvidence(context, storedPath, fileName)
-                            },
-                            onSaveEvidenceFeedback = viewModel::saveEvidenceFeedback
+                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl
                         )
                     }
 
@@ -904,62 +737,17 @@ private fun JCBestComplianceRoot(
                         ReportFormSheet(
                             editingReport = uiState.editingReport,
                             sourceDraft = uiState.convertingDraft,
-                            formMode = uiState.reportFormMode,
-                            isOnline = uiState.isOnline,
                             staffList = uiState.staffList,
                             classes = uiState.classes,
                             subjects = uiState.subjects,
                             customChecks = allCustomChecks,
+                            historicalReports = uiState.reports,
                             autoFillEnabled = prefsState.autoFillEnabled,
                             isLoading = uiState.isLoading,
                             onAddCustomCheck = viewModel::addCustomCheck,
+                            onSaveAsDraft = viewModel::saveFormAsOfflineDraft,
                             onDismiss = viewModel::closeReportForm,
-                            preselectedDraftMedia = uiState.convertingDraftMedia,
-                            compressionProgress = uiState.compressionProgress,
-                            compressionLabel = uiState.compressionLabel,
-                            onWillLaunchExternalPicker = { viewModel.setAwaitingExternalActivity(true) },
-                            initialDraft = if (
-                                uiState.editingReport == null &&
-                                uiState.convertingDraft == null &&
-                                uiState.reportFormMode == ReportFormMode.STANDARD
-                            ) uiState.savedFormDraft else null,
-                            onDraftChanged = viewModel::saveInProgressReportDraft,
-                            onClearDraft = viewModel::clearInProgressReportDraft,
-                            onSaveToOfflineDraft = { draft, attachments ->
-                                viewModel.saveFullFormOfflineDraft(
-                                    existingDraftId = uiState.convertingDraft?.id,
-                                    formDraft = draft,
-                                    attachments = attachments
-                                )
-                            },
-                            onStageMediaFile = viewModel::stageReportMediaFile,
-                            onStageMediaUri = viewModel::stageReportMediaUri,
-                            onResolveSignedUrl = viewModel::resolveSignedEvidenceUrl,
-                            onMediaLimitError = { msg -> viewModel.notifyMessage(msg, isError = true) },
-                            feedbackMessage = uiState.feedbackMessage,
-                            isErrorFeedback = uiState.isErrorFeedback,
-                            onClearFeedback = viewModel::clearFeedback,
-                            onQueueOfflineAutoSubmit = { division, targetType, staff, classroom, subject, opScope, specificSubjectText, assignedLocation, check, incDate, exText, effText, attachments, _, isGroupReport, groupMembers ->
-                                viewModel.queueReportForAutoSubmit(
-                                    division = division,
-                                    targetType = targetType,
-                                    staff = staff,
-                                    classroom = classroom,
-                                    subject = subject,
-                                    operationScope = opScope,
-                                    specificSubjectText = specificSubjectText,
-                                    assignedLocation = assignedLocation,
-                                    check = check,
-                                    incidentDate = incDate,
-                                    exceptionText = exText,
-                                    effectText = effText,
-                                    attachments = attachments,
-                                    sourceDraft = uiState.convertingDraft,
-                                    isGroupReport = isGroupReport,
-                                    groupMembers = groupMembers
-                                )
-                            },
-                            onSubmit = { division, targetType, staff, classroom, subject, opScope, specificSubjectText, assignedLocation, check, incDate, exText, effText, attachments, cleanDraft, isGroupReport, groupMembers ->
+                            onSubmit = { division, targetType, staff, classroom, subject, isGroupReport, groupMembers, opScope, specificSubjectText, assignedLocation, check, incDate, exText, effText, localFile, pickedUri, evType, evName, cleanDraft ->
                                 viewModel.submitReport(
                                     existingReport = uiState.editingReport,
                                     division = division,
@@ -967,6 +755,8 @@ private fun JCBestComplianceRoot(
                                     staff = staff,
                                     classroom = classroom,
                                     subject = subject,
+                                    isGroupReport = isGroupReport,
+                                    groupMembers = groupMembers,
                                     operationScope = opScope,
                                     specificSubjectText = specificSubjectText,
                                     assignedLocation = assignedLocation,
@@ -974,192 +764,15 @@ private fun JCBestComplianceRoot(
                                     incidentDate = incDate,
                                     exceptionText = exText,
                                     effectText = effText,
-                                    attachments = attachments,
+                                    localFile = localFile,
+                                    pickedUri = pickedUri,
+                                    evidenceType = evType,
+                                    evidenceName = evName,
                                     sourceDraft = uiState.convertingDraft,
                                     cleanDraftMediaOnComplete = cleanDraft,
-                                    isGroupReport = isGroupReport,
-                                    groupMembers = groupMembers,
                                     onComplete = {}
                                 )
                             }
-                        )
-                    }
-
-                    // Resume Unfinished Report Prompt (Glass Card)
-                    val resumeDraft = uiState.savedFormDraft
-                    if (uiState.showResumeReportPrompt && resumeDraft != null && !uiState.showReportForm) {
-                        ResumeReportingGlassDialog(
-                            draft = resumeDraft,
-                            onDismissCardOnly = viewModel::dismissResumeReportPrompt,
-                            onContinue = viewModel::resumeSavedReportDraft
-                        )
-                    }
-                }
-            }
-        }
-        }
-    }
-}
-
-@Composable
-private fun ResumeReportingGlassDialog(
-    draft: ReportFormDraft,
-    onDismissCardOnly: () -> Unit,
-    onContinue: () -> Unit
-) {
-    val p = LocalCompliancePalette.current
-    val divisionLabel = ComplianceDivision.fromAny(draft.divisionKey)?.label ?: "Academic"
-    val previewSummary = buildList {
-        add(divisionLabel)
-        draft.staffName?.takeIf { it.isNotBlank() }?.let { add(it) }
-        draft.checkName?.takeIf { it.isNotBlank() }?.let { add(it) }
-        draft.evidenceName?.takeIf { it.isNotBlank() }?.let { add("Evidence: $it") }
-    }.joinToString(" • ")
-
-    Dialog(
-        onDismissRequest = onDismissCardOnly,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 22.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 440.dp)
-                    .fillMaxWidth()
-                    .complianceGlassCard(28.dp)
-                    .padding(20.dp)
-                    .testTag("resume_reporting_glass_card"),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(p.tangerine.copy(alpha = if (p.isDark) 0.22f else 0.14f))
-                            .border(1.dp, p.tangerine.copy(alpha = 0.45f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.EditNote,
-                            contentDescription = null,
-                            tint = p.tangerine,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "SAVED REPORT DRAFT",
-                            color = p.tangerine,
-                            fontSize = 10.sp,
-                            letterSpacing = 1.2.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "Continue Reporting?",
-                            color = p.textPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onDismissCardOnly,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("dismiss_resume_report_card")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Remove card",
-                            tint = p.textSecondary
-                        )
-                    }
-                }
-
-                Text(
-                    text = "You were reporting an exception — do you want to continue? Dismissing this card keeps your saved entries safely offline.",
-                    color = p.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(p.trackFill)
-                        .border(1.dp, p.borderBottom, RoundedCornerShape(16.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (previewSummary.isNotBlank()) {
-                        Text(
-                            text = previewSummary,
-                            color = p.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (draft.exceptionText.isNotBlank()) {
-                        Text(
-                            text = draft.exceptionText.trim(),
-                            color = p.textSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onDismissCardOnly,
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, p.borderBottom),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("hide_resume_report_card")
-                    ) {
-                        Text(
-                            text = "Not Now",
-                            color = p.textPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        )
-                    }
-
-                    Button(
-                        onClick = onContinue,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = p.tangerine,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("continue_reporting_button")
-                    ) {
-                        Text(
-                            text = "Continue",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
                         )
                     }
                 }
@@ -1204,7 +817,6 @@ private fun ComplianceSplashLoader() {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .displayCutoutPadding()
                 .navigationBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
@@ -1338,20 +950,14 @@ private fun GlassSnackbar(
 private fun FloatingGlassBottomDock(
     items: List<FooterNavItem>,
     activeTab: String,
-    compactHeight: Boolean = false,
     onSelectTab: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val p = LocalCompliancePalette.current
-    val dockFillTop = if (p.isDark) Color(0xFF161B26).copy(alpha = 0.90f) else Color(0xFFFFFFFF).copy(alpha = 0.92f)
-    val dockFillBottom = if (p.isDark) Color(0xFF0E121B).copy(alpha = 0.95f) else Color(0xFFEEF3FA).copy(alpha = 0.95f)
-    val topLuminousRim = if (p.isDark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.95f)
-    val outerVerticalPadding = if (compactHeight) 6.dp else 10.dp
-    val rowVerticalPadding = if (compactHeight) 5.dp else 8.dp
-    val itemVerticalPadding = if (compactHeight) 3.dp else 4.dp
-    val pillHeight = if (compactHeight) 25.dp else 28.dp
+    val dockFillTop = if (p.isDark) Color(0xFF1A1F2B).copy(alpha = 0.94f) else Color(0xFFFFFFFF).copy(alpha = 0.94f)
+    val dockFillBottom = if (p.isDark) Color(0xFF10131C).copy(alpha = 0.96f) else Color(0xFFF1F5FA).copy(alpha = 0.96f)
 
-    // Frosted smoked-glass dock with atmospheric scrim + blurred backdrop layer + 1.dp luminous top border
+    // Soft atmospheric fade scrim behind the dock so scrolling text never clashes
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -1365,79 +971,30 @@ private fun FloatingGlassBottomDock(
                 )
             )
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = outerVerticalPadding),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .widthIn(max = 540.dp)
                 .fillMaxWidth()
                 .shadow(
-                    elevation = if (p.isDark) 24.dp else 18.dp,
+                    elevation = if (p.isDark) 22.dp else 16.dp,
                     shape = RoundedCornerShape(30.dp),
                     ambientColor = p.shadow,
                     spotColor = p.shadow
                 )
                 .clip(RoundedCornerShape(30.dp))
-        ) {
-            // Frosted smoked-glass backdrop layer (real RenderEffect blur on Android 12+ so icons/labels remain razor sharp)
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .then(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            Modifier.graphicsLayer {
-                                renderEffect = RenderEffect
-                                    .createBlurEffect(28f, 28f, Shader.TileMode.CLAMP)
-                                    .asComposeRenderEffect()
-                            }
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .background(Brush.verticalGradient(listOf(dockFillTop, dockFillBottom)))
-            )
-
-            // 1.dp luminous outer glass border + top specular highlight
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                topLuminousRim,
-                                p.borderBottom
-                            )
-                        ),
-                        shape = RoundedCornerShape(30.dp)
-                    )
-            ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
-                        .height(1.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    Color.Transparent,
-                                    topLuminousRim,
-                                    Color.Transparent
-                                )
-                            )
-                        )
+                .background(Brush.verticalGradient(listOf(dockFillTop, dockFillBottom)))
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(listOf(p.borderTop, p.borderBottom)),
+                    shape = RoundedCornerShape(30.dp)
                 )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = rowVerticalPadding),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             items.forEach { item ->
                 val selected = activeTab == item.route
                 val tint by animateColorAsState(
@@ -1461,15 +1018,15 @@ private fun FloatingGlassBottomDock(
                             indication = ripple(bounded = true),
                             onClick = { onSelectTab(item.route) }
                         )
-                        .padding(vertical = itemVerticalPadding)
+                        .padding(vertical = 4.dp)
                         .testTag("footer_nav_${item.route}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(if (compactHeight) 2.dp else 3.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .width(pillWidth)
-                            .height(pillHeight)
+                            .height(28.dp)
                             .clip(CircleShape)
                             .background(
                                 if (selected) p.tangerine.copy(alpha = if (p.isDark) 0.22f else 0.14f)
@@ -1499,7 +1056,6 @@ private fun FloatingGlassBottomDock(
                     )
                 }
             }
-        }
         }
     }
 }

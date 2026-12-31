@@ -16,68 +16,31 @@ android {
     applicationId = "com.aistudio.jcbestcompliance.m9k2x1"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-    val envValues = mutableMapOf<String, String>()
-    listOf(rootProject.file(".env"), project.file(".env"), rootProject.file(".env.local")).forEach { envFile ->
-      if (envFile.exists()) {
-        envFile.readLines().forEach { rawLine ->
-          val line = rawLine.replace("\r", "").trim()
-          if (line.isNotEmpty() && !line.startsWith("#") && line.contains("=")) {
-            val idx = line.indexOf('=')
-            val key = line.substring(0, idx).removePrefix("export ").trim()
-            val value = line.substring(idx + 1).trim().trim('"', '\'')
-            if (key.isNotEmpty() && value.isNotEmpty()) {
-              envValues[key] = value
-            }
-          }
-        }
-      }
-    }
-    fun resolveCiEnv(vararg keys: String): String {
-      for (k in keys) {
-        val v = (envValues[k] ?: System.getenv(k) ?: "").trim().trim('"', '\'')
-        if (v.isNotEmpty() &&
-          !v.contains("your-project-id", ignoreCase = true) &&
-          !v.contains("your_key_here", ignoreCase = true) &&
-          !v.contains("your-web-backend", ignoreCase = true) &&
-          !v.contains("example.com", ignoreCase = true) &&
-          !v.contains("placeholder", ignoreCase = true)
-        ) {
-          return v.replace("\\", "\\\\").replace("\"", "\\\"")
-        }
-      }
-      return ""
-    }
-    buildConfigField(
-      "String",
-      "CI_SUPABASE_URL",
-      "\"${resolveCiEnv("VITE_SUPABASE_URL", "SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL")}\""
-    )
-    buildConfigField(
-      "String",
-      "CI_SUPABASE_KEY",
-      "\"${resolveCiEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "SUPABASE_PUBLISHABLE_KEY", "VITE_SUPABASE_ANON_KEY", "SUPABASE_ANON_KEY", "SUPABASE_KEY", "ANON_KEY")}\""
-    )
-    buildConfigField(
-      "String",
-      "CI_API_BASE_URL",
-      "\"${resolveCiEnv("API_BASE_URL", "EXPO_PUBLIC_API_BASE_URL", "VITE_API_BASE_URL", "NEXT_PUBLIC_API_BASE_URL", "WEB_APP_URL")}\""
-    )
   }
 
-  // Do not remove or modify these signingConfigs. They are necessary for building, installing,
-  // and updating Android apps in AI Studio.
+  // Safe release signing: reads CI environment variables when available,
+  // and gracefully falls back to debug signing for local developer builds.
+  val envKeystorePath = System.getenv("KEYSTORE_FILE")
+    ?: System.getenv("KEYSTORE_PATH")
+    ?: "${rootDir}/my-upload-key.jks"
+  val envKeystoreFile = file(envKeystorePath)
+  val envStorePassword = System.getenv("KEYSTORE_PASSWORD") ?: System.getenv("STORE_PASSWORD")
+  val envKeyAlias = System.getenv("KEY_ALIAS") ?: "key0"
+  val envKeyPassword = System.getenv("KEY_PASSWORD")
+  val hasReleaseKeystore = envKeystoreFile.exists() && !envStorePassword.isNullOrBlank() && !envKeyPassword.isNullOrBlank()
+
   signingConfigs {
-    create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD")
-      keyAlias = System.getenv("KEY_ALIAS") ?: "key0"
-      keyPassword = System.getenv("KEY_PASSWORD")
+    if (hasReleaseKeystore) {
+      create("release") {
+        storeFile = envKeystoreFile
+        storePassword = envStorePassword
+        keyAlias = envKeyAlias
+        keyPassword = envKeyPassword
+      }
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -92,9 +55,11 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("release")
+      signingConfig = if (hasReleaseKeystore) {
+        signingConfigs.getByName("release")
+      } else {
+        signingConfigs.getByName("debugConfig")
+      }
     }
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in

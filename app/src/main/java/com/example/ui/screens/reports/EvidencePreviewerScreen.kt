@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,18 +22,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
@@ -44,7 +40,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -58,7 +53,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -79,22 +73,18 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
-import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.model.ThemePreference
-import com.example.domain.MediaCacheManager
 import com.example.ui.components.GlassCircleIcon
 import com.example.ui.components.LivingAtmosphericBackground
 import com.example.ui.components.StatusGlassChip
@@ -105,12 +95,9 @@ import com.example.ui.components.complianceGlassCard
 import com.example.ui.components.glassFieldColors
 import com.example.ui.theme.JCBestTheme
 import com.example.ui.theme.LocalCompliancePalette
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
-import kotlin.math.roundToInt
 
 enum class EvidenceVerdict {
     PASS,
@@ -123,19 +110,14 @@ data class EvidencePreviewItem(
     val storedPath: String,
     val mediaType: String,
     val title: String,
-    val inspectorName: String = "Compliance Officer",
-    val existingNote: String? = null
+    val inspectorName: String = "Compliance Officer"
 )
 
 @Composable
 fun EvidencePreviewerScreen(
     items: List<EvidencePreviewItem>,
     initialIndex: Int = 0,
-    showModerationControls: Boolean = true,
     onResolveSignedUrl: suspend (String) -> Result<String>,
-    onResolveCachedFile: (suspend (String) -> Result<File>)? = null,
-    onResolveHeaders: (String) -> Map<String, String> = { emptyMap() },
-    onDownloadEvidence: ((EvidencePreviewItem) -> Unit)? = null,
     onVerdict: ((EvidencePreviewItem, EvidenceVerdict, String?) -> Unit)? = null,
     onBack: () -> Unit
 ) {
@@ -165,6 +147,22 @@ fun EvidencePreviewerScreen(
             return@LaunchedEffect
         }
 
+        // 1. Check persistent on-device evidence cache FIRST so viewed evidence loads INSTANTLY offline/on revisit
+        val cacheDir = java.io.File(context.filesDir, "evidence_cache").apply { if (!exists()) mkdirs() }
+        val cacheKey = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(path.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val guessedExt = path.substringAfterLast('.', "").substringBefore('?').lowercase(Locale.US)
+            .takeIf { it.length in 2..5 && it.all { ch -> ch.isLetterOrDigit() } } ?: "bin"
+        val cachedFile = java.io.File(cacheDir, "$cacheKey.$guessedExt")
+        if (cachedFile.exists() && cachedFile.length() > 0L) {
+            val localUri = "file://${cachedFile.absolutePath}"
+            resolvedUrls = resolvedUrls + (path to localUri)
+            isLoading = false
+            errorMessage = null
+            return@LaunchedEffect
+        }
+
         // If it's already a local content/file URI or existing file on disk, display immediately
         if (isDirectLocalUriOrFile(path)) {
             val normalized = normalizeDirectModelString(path)
@@ -174,52 +172,40 @@ fun EvidencePreviewerScreen(
             return@LaunchedEffect
         }
 
-        // 1. Check 2 GB persistent B2 device cache across all media types (images, video, audio, docs)
-        val cachedFile = withContext(Dispatchers.IO) {
-            MediaCacheManager.getCachedMediaFile(context, path)
-        }
-        if (cachedFile != null && cachedFile.exists()) {
-            resolvedUrls = resolvedUrls + (path to cachedFile.absolutePath)
-            isLoading = false
-            errorMessage = null
-            return@LaunchedEffect
-        }
-
-        val activeType = normalizeEvidenceMediaType(activeItem?.mediaType.orEmpty(), path)
-        if (activeType == "image") {
-            val evKey = MediaCacheManager.evidenceCacheKey(path)
-            val cachedOnDisk = withContext(Dispatchers.IO) {
-                MediaCacheManager.hasCachedDiskEntry(context, evKey)
-            }
-            if (cachedOnDisk) {
-                resolvedUrls = resolvedUrls + (path to "https://offline-cache.invalid/$evKey")
-                isLoading = false
-                errorMessage = null
-                return@LaunchedEffect
-            }
-        }
-
         isLoading = true
         errorMessage = null
-
-        // 2. Download-once via deduplicated B2 persistent cache if resolver is supplied
-        if (onResolveCachedFile != null && MediaCacheManager.isCacheableMediaPath(path)) {
-            val cachedRes = onResolveCachedFile(path).getOrNull()
-            if (cachedRes != null && cachedRes.exists()) {
-                resolvedUrls = resolvedUrls + (path to cachedRes.absolutePath)
-                isLoading = false
-                errorMessage = null
-                return@LaunchedEffect
-            }
-        }
-
-        // 3. Fallback to signed streaming URL
         onResolveSignedUrl(path)
             .onSuccess { url ->
                 val cleanUrl = url.trim()
                 if (cleanUrl.isNotBlank()) {
                     resolvedUrls = resolvedUrls + (path to cleanUrl)
                     isLoading = false
+                    // Download & persist in background so next open loads INSTANTLY from device storage
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            if (cleanUrl.startsWith("http", ignoreCase = true) && !cachedFile.exists()) {
+                                val conn = java.net.URL(cleanUrl).openConnection() as java.net.HttpURLConnection
+                                conn.connectTimeout = 12000
+                                conn.readTimeout = 30000
+                                conn.instanceFollowRedirects = true
+                                try {
+                                    if (conn.responseCode in 200..299) {
+                                        val tmp = java.io.File(cacheDir, "$cacheKey.tmp")
+                                        conn.inputStream.use { input ->
+                                            java.io.FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                                        }
+                                        if (tmp.length() in 1..(150L * 1024L * 1024L)) {
+                                            tmp.renameTo(cachedFile)
+                                        } else {
+                                            tmp.delete()
+                                        }
+                                    }
+                                } finally {
+                                    conn.disconnect()
+                                }
+                            }
+                        }
+                    }
                 } else if (isHttpUrl(path)) {
                     resolvedUrls = resolvedUrls + (path to path)
                     isLoading = false
@@ -241,20 +227,14 @@ fun EvidencePreviewerScreen(
     }
 
     val activeUrl = activeItem?.storedPath?.trim()?.let { resolvedUrls[it] }
-    val activeHeaders = remember(activeUrl, onResolveHeaders) {
-        if (activeUrl.isNullOrBlank()) emptyMap() else onResolveHeaders(activeUrl)
-    }
 
     EvidencePreviewerScaffold(
         items = items,
         activeIndex = activeIndex,
         activeUrl = activeUrl,
-        activeHeaders = activeHeaders,
         resolvedUrls = resolvedUrls,
-        onResolveHeaders = onResolveHeaders,
         isLoading = isLoading,
         errorMessage = errorMessage,
-        showModerationControls = showModerationControls,
         onSelectIndex = { activeIndex = it },
         onRetry = {
             activeItem?.storedPath?.trim()?.let { path ->
@@ -263,9 +243,7 @@ fun EvidencePreviewerScreen(
             retryNonce++
         },
         onOpenExternal = {
-            if (onDownloadEvidence != null && activeItem != null && activeHeaders.isNotEmpty()) {
-                onDownloadEvidence(activeItem)
-            } else if (!activeUrl.isNullOrBlank()) {
+            if (!activeUrl.isNullOrBlank()) {
                 runCatching {
                     val uri = toPlayableUri(activeUrl)
                     context.startActivity(
@@ -276,9 +254,6 @@ fun EvidencePreviewerScreen(
                 }
             }
         },
-        onDownload = if (onDownloadEvidence != null && activeItem != null) {
-            { onDownloadEvidence(activeItem) }
-        } else null,
         onVerdict = { verdict, note ->
             if (activeItem != null) {
                 onVerdict?.invoke(activeItem, verdict, note)
@@ -293,16 +268,12 @@ fun EvidencePreviewerScaffold(
     items: List<EvidencePreviewItem>,
     activeIndex: Int,
     activeUrl: String?,
-    activeHeaders: Map<String, String> = emptyMap(),
     resolvedUrls: Map<String, String> = emptyMap(),
-    onResolveHeaders: (String) -> Map<String, String> = { emptyMap() },
     isLoading: Boolean,
     errorMessage: String?,
-    showModerationControls: Boolean = true,
     onSelectIndex: (Int) -> Unit,
     onRetry: () -> Unit = {},
     onOpenExternal: () -> Unit,
-    onDownload: (() -> Unit)? = null,
     onVerdict: (EvidenceVerdict, String?) -> Unit,
     onBack: () -> Unit
 ) {
@@ -321,10 +292,9 @@ fun EvidencePreviewerScaffold(
     var noteDraft by remember { mutableStateOf("") }
     var selectedVerdict by remember(activeIndex) { mutableStateOf<EvidenceVerdict?>(null) }
 
-    // Image inspection state (zoom 1.0x .. 4.0x + container-clamped focal pan + reticle overlay + Coil load state)
+    // Image inspection state (zoom 1.0x .. 4.0x + pan + reticle overlay + Coil load state)
     var imageScale by remember(activeIndex) { mutableFloatStateOf(1f) }
     var imageOffset by remember(activeIndex) { mutableStateOf(Offset.Zero) }
-    var imageCanvasSize by remember { mutableStateOf(IntSize.Zero) }
     var showAnnotationReticle by remember(activeIndex) { mutableStateOf(false) }
     var imageDecodeLoading by remember(activeIndex, activeUrl) { mutableStateOf(false) }
     var imageDecodeError by remember(activeIndex, activeUrl) { mutableStateOf<String?>(null) }
@@ -375,11 +345,7 @@ fun EvidencePreviewerScaffold(
         if (mediaType == "audio" && !activeUrl.isNullOrBlank()) {
             runCatching {
                 val uri = toPlayableUri(activeUrl)
-                if (activeHeaders.isNotEmpty()) {
-                    audioPlayer.setDataSource(context, uri, activeHeaders)
-                } else {
-                    audioPlayer.setDataSource(context, uri)
-                }
+                audioPlayer.setDataSource(context, uri)
                 audioPlayer.setOnPreparedListener { mp ->
                     audioPrepared = true
                     audioDurationMs = mp.duration.coerceAtLeast(1)
@@ -519,11 +485,7 @@ fun EvidencePreviewerScaffold(
                                                         videoError = "Playback failed (code $what/$extra). Try opening externally."
                                                         true
                                                     }
-                                                    if (activeHeaders.isNotEmpty()) {
-                                                        setVideoURI(playableUri, activeHeaders)
-                                                    } else {
-                                                        setVideoURI(playableUri)
-                                                    }
+                                                    setVideoURI(playableUri)
                                                     videoViewRef = this
                                                 }
                                             },
@@ -555,71 +517,39 @@ fun EvidencePreviewerScaffold(
                                 val imageModel = remember(activeUrl) {
                                     toCoilModel(activeUrl)
                                 }
-                                val canonicalEvKey = remember(activeItem?.storedPath, activeUrl) {
-                                    MediaCacheManager.evidenceCacheKey(activeItem?.storedPath ?: activeUrl)
-                                }
-                                val isOfflineSynthetic = activeUrl.startsWith("https://offline-cache.invalid/")
-                                val imageRequest = remember(imageModel, activeHeaders, canonicalEvKey, isOfflineSynthetic, context) {
+                                val imageRequest = remember(imageModel, context) {
                                     ImageRequest.Builder(context)
                                         .data(imageModel)
-                                        .memoryCacheKey(canonicalEvKey)
-                                        .diskCacheKey(canonicalEvKey)
-                                        .apply {
-                                            if (isOfflineSynthetic) {
-                                                networkCachePolicy(CachePolicy.DISABLED)
-                                                diskCachePolicy(CachePolicy.READ_ONLY)
-                                            } else {
-                                                activeHeaders.forEach { (k, v) -> addHeader(k, v) }
-                                            }
-                                        }
                                         .crossfade(true)
                                         .build()
                                 }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .onSizeChanged { imageCanvasSize = it }
-                                        .pointerInput(activeIndex, imageCanvasSize) {
+                                        .pointerInput(activeIndex) {
                                             detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
+                                                onDoubleTap = {
                                                     if (imageScale > 1.05f) {
                                                         imageScale = 1f
                                                         imageOffset = Offset.Zero
                                                     } else {
-                                                        val targetScale = 2.35f
-                                                        val center = Offset(
-                                                            x = imageCanvasSize.width / 2f,
-                                                            y = imageCanvasSize.height / 2f
-                                                        )
-                                                        val focal = tapOffset - center
-                                                        imageScale = targetScale
-                                                        imageOffset = clampImageOffset(
-                                                            offset = -focal * (targetScale - 1f),
-                                                            scale = targetScale,
-                                                            canvasWidth = imageCanvasSize.width,
-                                                            canvasHeight = imageCanvasSize.height
-                                                        )
+                                                        imageScale = 2.5f
                                                     }
                                                 }
                                             )
                                         }
-                                        .pointerInput(activeIndex, imageCanvasSize) {
-                                            detectTransformGestures { centroid, pan, zoom, _ ->
+                                        .pointerInput(activeIndex) {
+                                            detectTransformGestures { _, pan, zoom, _ ->
                                                 val nextScale = (imageScale * zoom).coerceIn(1f, 4f)
-                                                val factor = if (imageScale > 0f) nextScale / imageScale else 1f
-                                                val center = Offset(
-                                                    x = imageCanvasSize.width / 2f,
-                                                    y = imageCanvasSize.height / 2f
-                                                )
-                                                val focal = centroid - center
-                                                val unClamped = (imageOffset - focal) * factor + focal + pan
                                                 imageScale = nextScale
-                                                imageOffset = clampImageOffset(
-                                                    offset = unClamped,
-                                                    scale = nextScale,
-                                                    canvasWidth = imageCanvasSize.width,
-                                                    canvasHeight = imageCanvasSize.height
-                                                )
+                                                imageOffset = if (nextScale <= 1.02f) {
+                                                    Offset.Zero
+                                                } else {
+                                                    Offset(
+                                                        x = (imageOffset.x + pan.x).coerceIn(-650f, 650f),
+                                                        y = (imageOffset.y + pan.y).coerceIn(-650f, 650f)
+                                                    )
+                                                }
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -828,7 +758,6 @@ fun EvidencePreviewerScaffold(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .displayCutoutPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -887,16 +816,6 @@ fun EvidencePreviewerScaffold(
                                     onRetry()
                                 }
                             )
-                            if (onDownload != null) {
-                                DropdownMenuItem(
-                                    text = { Text("Download File") },
-                                    leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                                    onClick = {
-                                        showMenu = false
-                                        onDownload()
-                                    }
-                                )
-                            }
                             DropdownMenuItem(
                                 text = { Text("Open Externally") },
                                 leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
@@ -945,105 +864,6 @@ fun EvidencePreviewerScaffold(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Floating Glass Zoom HUD Pill for Photos (- / % / + / Reset)
-                if (mediaType == "image" && !isLoading && errorMessage == null && !activeUrl.isNullOrBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .complianceGlassCard(28.dp)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                            .testTag("evidence_zoom_hud"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .clickable(enabled = imageScale > 1.01f) {
-                                    val nextScale = (imageScale - 0.35f).coerceIn(1f, 4f)
-                                    imageScale = nextScale
-                                    imageOffset = clampImageOffset(
-                                        imageOffset,
-                                        nextScale,
-                                        imageCanvasSize.width,
-                                        imageCanvasSize.height
-                                    )
-                                }
-                                .testTag("evidence_zoom_out_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Remove,
-                                contentDescription = "Zoom out",
-                                tint = if (imageScale > 1.01f) p.textPrimary else p.textSecondary.copy(alpha = 0.45f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        Text(
-                            text = "${(imageScale * 100f).roundToInt()}%",
-                            color = p.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .padding(horizontal = 6.dp)
-                                .testTag("evidence_zoom_percent")
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .clickable(enabled = imageScale < 3.99f) {
-                                    val nextScale = (imageScale + 0.35f).coerceIn(1f, 4f)
-                                    imageScale = nextScale
-                                    imageOffset = clampImageOffset(
-                                        imageOffset,
-                                        nextScale,
-                                        imageCanvasSize.width,
-                                        imageCanvasSize.height
-                                    )
-                                }
-                                .testTag("evidence_zoom_in_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Zoom in",
-                                tint = if (imageScale < 3.99f) p.textPrimary else p.textSecondary.copy(alpha = 0.45f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        if (imageScale > 1.02f) {
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(CircleShape)
-                                    .background(p.tangerine.copy(alpha = 0.16f))
-                                    .border(1.dp, p.tangerine.copy(alpha = 0.4f), CircleShape)
-                                    .clickable {
-                                        imageScale = 1f
-                                        imageOffset = Offset.Zero
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    .testTag("evidence_zoom_reset_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Reset",
-                                    color = p.tangerine,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-
                 // Multi-evidence thumbnail switcher strip (renders real photo previews when resolved)
                 if (items.size > 1) {
                     LazyRow(
@@ -1071,28 +891,8 @@ fun EvidencePreviewerScaffold(
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (itemType == "image" && !thumbSource.isNullOrBlank()) {
-                                    val thumbHeaders = onResolveHeaders(thumbSource)
-                                    val thumbKey = remember(item.storedPath, thumbSource) {
-                                        MediaCacheManager.evidenceCacheKey(item.storedPath)
-                                    }
-                                    val isThumbOfflineSynthetic = thumbSource.startsWith("https://offline-cache.invalid/")
-                                    val thumbReq = remember(thumbSource, thumbHeaders, thumbKey, isThumbOfflineSynthetic, context) {
-                                        ImageRequest.Builder(context)
-                                            .data(toCoilModel(thumbSource))
-                                            .memoryCacheKey(thumbKey)
-                                            .diskCacheKey(thumbKey)
-                                            .apply {
-                                                if (isThumbOfflineSynthetic) {
-                                                    networkCachePolicy(CachePolicy.DISABLED)
-                                                    diskCachePolicy(CachePolicy.READ_ONLY)
-                                                } else {
-                                                    thumbHeaders.forEach { (k, v) -> addHeader(k, v) }
-                                                }
-                                            }
-                                            .build()
-                                    }
                                     AsyncImage(
-                                        model = thumbReq,
+                                        model = toCoilModel(thumbSource),
                                         contentDescription = item.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -1151,14 +951,8 @@ fun EvidencePreviewerScaffold(
                                     }
                                 }
                                 "image" -> {
-                                    val nextScale = (1f + next * 3f).coerceIn(1f, 4f)
-                                    imageScale = nextScale
-                                    imageOffset = clampImageOffset(
-                                        imageOffset,
-                                        nextScale,
-                                        imageCanvasSize.width,
-                                        imageCanvasSize.height
-                                    )
+                                    imageScale = (1f + next * 3f).coerceIn(1f, 4f)
+                                    if (imageScale <= 1.02f) imageOffset = Offset.Zero
                                 }
                             }
                         },
@@ -1213,78 +1007,48 @@ fun EvidencePreviewerScaffold(
                     )
                 }
 
-                // Admin / Reviewer Note Attached to This Evidence Item
-                val activeNote = activeItem?.existingNote?.trim().orEmpty()
-                if (activeNote.isNotBlank()) {
-                    Column(
+                // Verdict Action Dock
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .complianceGlassCard(24.dp)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VerdictPill(
+                        label = "Pass",
+                        tint = p.emerald,
+                        selected = selectedVerdict == EvidenceVerdict.PASS,
+                        onClick = {
+                            selectedVerdict = EvidenceVerdict.PASS
+                            onVerdict(EvidenceVerdict.PASS, null)
+                        },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .complianceGlassCard(18.dp)
-                            .background(p.tangerine.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
-                            .border(1.dp, p.tangerine.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = "ADMIN NOTE ON EVIDENCE",
-                            color = p.tangerine,
-                            fontSize = 10.sp,
-                            letterSpacing = 1.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = activeNote,
-                            color = p.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-
-                // Verdict Action Dock (Admins / Super Admins only)
-                if (showModerationControls) {
-                    Row(
+                            .weight(1f)
+                            .testTag("evidence_verdict_pass")
+                    )
+                    VerdictPill(
+                        label = "Flag Issue",
+                        tint = p.rose,
+                        selected = selectedVerdict == EvidenceVerdict.FLAG,
+                        onClick = {
+                            selectedVerdict = EvidenceVerdict.FLAG
+                            onVerdict(EvidenceVerdict.FLAG, null)
+                        },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .complianceGlassCard(24.dp)
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        VerdictPill(
-                            label = "Pass",
-                            tint = p.emerald,
-                            selected = selectedVerdict == EvidenceVerdict.PASS,
-                            onClick = {
-                                selectedVerdict = EvidenceVerdict.PASS
-                                onVerdict(EvidenceVerdict.PASS, null)
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("evidence_verdict_pass")
-                        )
-                        VerdictPill(
-                            label = "Flag Issue",
-                            tint = p.rose,
-                            selected = selectedVerdict == EvidenceVerdict.FLAG,
-                            onClick = {
-                                selectedVerdict = EvidenceVerdict.FLAG
-                                onVerdict(EvidenceVerdict.FLAG, null)
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("evidence_verdict_flag")
-                        )
-                        VerdictPill(
-                            label = "Add Note",
-                            tint = p.tangerine,
-                            selected = selectedVerdict == EvidenceVerdict.NOTE,
-                            onClick = { showNoteDialog = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("evidence_verdict_note")
-                        )
-                    }
+                            .weight(1f)
+                            .testTag("evidence_verdict_flag")
+                    )
+                    VerdictPill(
+                        label = "Add Note",
+                        tint = p.tangerine,
+                        selected = selectedVerdict == EvidenceVerdict.NOTE,
+                        onClick = { showNoteDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("evidence_verdict_note")
+                    )
                 }
             }
         }
@@ -1329,21 +1093,6 @@ fun EvidencePreviewerScaffold(
             }
         )
     }
-}
-
-internal fun clampImageOffset(
-    offset: Offset,
-    scale: Float,
-    canvasWidth: Int,
-    canvasHeight: Int
-): Offset {
-    if (scale <= 1.02f || canvasWidth <= 0 || canvasHeight <= 0) return Offset.Zero
-    val maxX = ((scale - 1f) * canvasWidth) / 2f
-    val maxY = ((scale - 1f) * canvasHeight) / 2f
-    return Offset(
-        x = offset.x.coerceIn(-maxX, maxX),
-        y = offset.y.coerceIn(-maxY, maxY)
-    )
 }
 
 @Composable
