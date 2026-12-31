@@ -131,7 +131,7 @@ fun LoginScreen(
                                     text = if (ext.isDark) "Light" else "Dark",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = ext.textPrimary
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }

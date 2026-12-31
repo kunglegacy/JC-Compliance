@@ -90,7 +90,7 @@ fun ReportDetailSheet(
 
     val div = ReportClassifier.resolveDivision(report)
     val reportAreaScope = remember(report) {
-        report.staffGroup.ifBlank { report.subject.orEmpty() }.ifBlank { report.category }
+        report.staffGroup.orEmpty().ifBlank { report.subject.orEmpty() }.ifBlank { report.category }
     }
     val applicableChecks = remember(div, reportAreaScope, customChecks) {
         val base = ComplianceTaxonomy.getApplicableChecks(div, reportAreaScope, customChecks)
@@ -238,7 +238,7 @@ fun ReportDetailSheet(
                     Column(modifier = Modifier.weight(1f)) {
                         MicroLabel("Department")
                         Text(
-                            report.staffGroup.ifBlank { reportAreaScope.ifBlank { div.label } },
+                            report.staffGroup.orEmpty().ifBlank { reportAreaScope.ifBlank { div.label } },
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -246,7 +246,7 @@ fun ReportDetailSheet(
                     Column(modifier = Modifier.weight(1f)) {
                         MicroLabel("Role")
                         Text(
-                            report.role.ifBlank { "Staff" },
+                            report.role.orEmpty().ifBlank { "Staff" },
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold
                         )
