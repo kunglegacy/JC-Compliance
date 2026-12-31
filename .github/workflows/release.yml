@@ -3,7 +3,7 @@ name: Build & Release Compliance Android APK
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - 'v*'
   workflow_dispatch:
 
 permissions:

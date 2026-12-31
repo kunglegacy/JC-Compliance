@@ -124,11 +124,13 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.SUPABASE_PUBLISHABLE_KEY || secrets.VITE_SUPABASE_ANON_KEY || secrets.SUPABASE_KEY }}
           API_BASE_URL: ${{ secrets.API_BASE_URL || secrets.EXPO_PUBLIC_API_BASE_URL || secrets.VITE_API_BASE_URL || secrets.NEXT_PUBLIC_API_BASE_URL || secrets.WEB_APP_URL }}
           EXPO_PUBLIC_API_BASE_URL: ${{ secrets.EXPO_PUBLIC_API_BASE_URL || secrets.API_BASE_URL || secrets.VITE_API_BASE_URL || secrets.NEXT_PUBLIC_API_BASE_URL || secrets.WEB_APP_URL }}
-        run: gradle assembleRelease
+        run: |
+          gradle assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/compliance.apk
 
       - name: Auto-Publish to Permanent Release Link
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Latest Employee Release
-          files: app/build/outputs/apk/release/app-release.apk
+          name: Compliance Latest Release
+          files: app/build/outputs/apk/release/compliance.apk
