@@ -1285,12 +1285,49 @@ fun ReportFormSheet(
     if (showStaffMenu) {
         val isMultiGroup = division == ComplianceDivision.ACADEMIC && isGroupReport
         val staffCandidates = remember(staffList, division, staffSearch) {
+            fun lev(a: String, b: String): Int {
+                if (a == b) return 0
+                if (a.isEmpty()) return b.length
+                if (b.isEmpty()) return a.length
+                val row = IntArray(b.length + 1) { it }
+                for (i in 1..a.length) {
+                    var prev = i - 1
+                    row[0] = i
+                    for (j in 1..b.length) {
+                        val tmp = row[j]
+                        val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                        row[j] = minOf(row[j] + 1, row[j - 1] + 1, prev + cost)
+                        prev = tmp
+                    }
+                }
+                return row[b.length]
+            }
+            fun fuzzyMatch(haystack: String, query: String): Boolean {
+                if (query.isBlank() || haystack.contains(query)) return true
+                val qTokens = query.split(Regex("\\s+")).filter { it.isNotBlank() }
+                val hTokens = haystack.split(Regex("[\\s\\-_/.,()]+")).filter { it.isNotBlank() }
+                val allMatch = qTokens.all { qt ->
+                    hTokens.any { ht ->
+                        if (ht.contains(qt) || qt.startsWith(ht)) true
+                        else {
+                            val maxDist = if (qt.length >= 6) 2 else if (qt.length >= 3) 1 else 0
+                            maxDist > 0 && kotlin.math.abs(ht.length - qt.length) <= maxDist && lev(qt, ht) <= maxDist
+                        }
+                    }
+                }
+                if (allMatch) return true
+                var qi = 0
+                for (ch in haystack) {
+                    if (qi < query.length && ch == query[qi]) qi++
+                }
+                return qi == query.length
+            }
             val q = staffSearch.trim().lowercase()
             staffList.filter { it.isActive }.filter { s ->
                 val d = s.department.lowercase()
                 val isAcademic = d.isBlank() || d.contains("academ") || (!d.contains("oper") && !d.contains("disc") && !d.contains("cds"))
-                val qMatch = q.isBlank() || s.name.lowercase().contains(q) || s.staffCode.lowercase().contains(q) || s.staffGroup.lowercase().contains(q)
-                isAcademic && qMatch
+                val hay = "${s.name} ${s.staffCode} ${s.staffGroup}".lowercase()
+                isAcademic && fuzzyMatch(hay, q)
             }
         }
         AlertDialog(

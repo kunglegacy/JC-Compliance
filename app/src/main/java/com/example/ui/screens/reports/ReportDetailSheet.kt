@@ -244,9 +244,13 @@ fun ReportDetailSheet(
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        MicroLabel("Role")
+                        MicroLabel("Subject & Class")
+                        val subjClass = listOfNotNull(
+                            report.subject?.takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) },
+                            report.className?.takeIf { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+                        ).joinToString(" · ").ifBlank { "—" }
                         Text(
-                            report.role.orEmpty().ifBlank { "Staff" },
+                            subjClass,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -580,22 +584,41 @@ fun ReportDetailSheet(
     }
 
     if (showDeleteConfirm) {
+        val isAccepted = report.status.name.equals("ACCEPTED", ignoreCase = true) ||
+            report.status == ReportResolutionStatus.RESOLVED
+        var countdown by remember(report.id, showDeleteConfirm) {
+            mutableStateOf(if (isAccepted) 60 else 0)
+        }
+        androidx.compose.runtime.LaunchedEffect(countdown) {
+            if (countdown > 0) {
+                kotlinx.coroutines.delay(1000L)
+                countdown -= 1
+            }
+        }
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = if (ext.isDark) Color(0xFF151923) else Color(0xFFF6F8FC),
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("Delete Compliance Exception?") },
-            text = { Text("This action permanently removes ${report.reportNumber} from the cloud archive.") },
+            title = { Text(if (isAccepted) "Delete Accepted Exception?" else "Delete Compliance Exception?") },
+            text = {
+                Text(
+                    if (countdown > 0)
+                        "This record is marked as Accepted. Wait ${countdown}s before deleting ${report.reportNumber} permanently."
+                    else
+                        "This action permanently removes ${report.reportNumber} from the cloud archive."
+                )
+            },
             confirmButton = {
                 Button(
+                    enabled = countdown <= 0,
                     onClick = {
                         showDeleteConfirm = false
                         onDelete(report)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ext.rose)
                 ) {
-                    Text("Delete")
+                    Text(if (countdown > 0) "Delete (${countdown}s)" else "Delete")
                 }
             },
             dismissButton = {

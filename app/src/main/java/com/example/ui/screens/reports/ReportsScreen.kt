@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ComplianceReport
+import com.example.data.model.ReportResolutionStatus
 import com.example.data.model.ReportScope
 import com.example.data.model.StaffMember
 import com.example.domain.ReportClassifier
@@ -195,6 +196,7 @@ fun ReportsScreen(
                 }
                 if (seenFilter == "SEEN" && !r.isSeen) return@filter false
                 if (seenFilter == "UNSEEN" && r.isSeen) return@filter false
+                if (seenFilter == "ACTION_REQUIRED" && r.status != ReportResolutionStatus.ACTION_REQUIRED && !r.status.name.contains("REJECT", ignoreCase = true)) return@filter false
                 if (q.isNotBlank()) {
                     val hay = "${r.staffName.orEmpty()} ${r.staffCode.orEmpty()} ${r.complianceCheck} ${r.exceptionText} ${r.className.orEmpty()} ${r.reporterName}".lowercase()
                     if (!hay.contains(q)) return@filter false
@@ -546,7 +548,7 @@ fun ReportsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("ALL" to "All", "UNSEEN" to "Unseen", "SEEN" to "Seen").forEach { (k, lbl) ->
+                            listOf("ALL" to "All", "UNSEEN" to "Unseen", "SEEN" to "Seen", "ACTION_REQUIRED" to "Action Required").forEach { (k, lbl) ->
                                 GlassFilterChip(
                                     label = lbl,
                                     selected = seenFilter == k,

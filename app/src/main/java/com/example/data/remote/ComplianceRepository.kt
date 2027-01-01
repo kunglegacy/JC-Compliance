@@ -1579,17 +1579,30 @@ class ComplianceRepository(
         }
         val updated = updateReport(config, session.accessToken, reportId, updates)
         updated.onSuccess { report ->
-            if (seen && report.reportedBy.isNotBlank() && report.reportedBy != session.userId) {
-                emitReportNotification(
-                    config = config,
-                    token = session.accessToken,
-                    targetUserId = report.reportedBy,
-                    targetRole = null,
-                    reportId = report.id,
-                    type = "ACCEPTED",
-                    title = "Exception Reviewed (Seen)",
-                    message = "Your ${report.complianceCheck} report (${report.reportNumber}) has been reviewed by the Directorate."
-                )
+            if (report.reportedBy.isNotBlank() && report.reportedBy != session.userId) {
+                if (seen) {
+                    emitReportNotification(
+                        config = config,
+                        token = session.accessToken,
+                        targetUserId = report.reportedBy,
+                        targetRole = null,
+                        reportId = report.id,
+                        type = "SEEN",
+                        title = "Exception Marked as Seen",
+                        message = "Your ${report.complianceCheck} report (${report.reportNumber}) has been seen by the Directorate."
+                    )
+                } else {
+                    emitReportNotification(
+                        config = config,
+                        token = session.accessToken,
+                        targetUserId = report.reportedBy,
+                        targetRole = null,
+                        reportId = report.id,
+                        type = "NEEDS_REVIEW",
+                        title = "Exception Marked for Review",
+                        message = "Your ${report.complianceCheck} report (${report.reportNumber}) has been marked as Needs Review by ${session.displayName.ifBlank { session.email }}."
+                    )
+                }
             }
         }
         return updated
