@@ -139,7 +139,8 @@ object ComplianceTaxonomy {
         "Junior Primary",
         "Senior Primary",
         "Junior Secondary",
-        "Senior Secondary"
+        "Senior Secondary",
+        "Mentorship"
     )
 
     val fleetBuses: List<String> = (1..30).map { "Bus $it" }

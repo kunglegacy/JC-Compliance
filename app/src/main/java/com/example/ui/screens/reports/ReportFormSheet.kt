@@ -195,7 +195,21 @@ fun ReportFormSheet(
     var isGroupReport by remember { mutableStateOf(editingReport?.isGroupReport ?: false) }
     var groupMembers by remember { mutableStateOf(editingReport?.groupMembers.orEmpty()) }
 
-    var classTierFilter by remember { mutableStateOf("All Tiers") }
+    var classTierFilter by remember {
+        mutableStateOf(
+            if (
+                editingReport != null &&
+                (editingReport.category.equals("Mentorship", true) ||
+                    editingReport.staffGroup.equals("Mentorship", true))
+            ) {
+                "Mentorship"
+            } else {
+                "All Tiers"
+            }
+        )
+    }
+    val isAcademicMentorship = division == ComplianceDivision.ACADEMIC &&
+        classTierFilter.equals("Mentorship", ignoreCase = true)
     var staffSearch by remember { mutableStateOf("") }
     var selectedStaff by remember {
         mutableStateOf(
@@ -444,7 +458,9 @@ fun ReportFormSheet(
         } else {
             selectedStaff?.name.orEmpty()
         }
-        val effectiveClassName = if (division == ComplianceDivision.ACADEMIC && isGroupReport && groupMembers.isNotEmpty()) {
+        val effectiveClassName = if (isAcademicMentorship) {
+            ""
+        } else if (division == ComplianceDivision.ACADEMIC && isGroupReport && groupMembers.isNotEmpty()) {
             groupMembers.map { it.className }.distinct().joinToString(", ")
         } else {
             selectedClass?.name.orEmpty()
@@ -456,7 +472,7 @@ fun ReportFormSheet(
             checkName = selectedCheck?.name.orEmpty(),
             staffName = effectiveStaffName,
             className = effectiveClassName,
-            subjectName = selectedSubject?.name.orEmpty(),
+            subjectName = if (isAcademicMentorship) "" else selectedSubject?.name.orEmpty(),
             driverName = opPersonOrLocation,
             selectedBus = selectedBus,
             minderName = opPersonOrLocation,
@@ -474,7 +490,7 @@ fun ReportFormSheet(
         if (classTierFilter == "All Tiers") classes else classes.filter { it.section.equals(classTierFilter, true) }
     }
     fun matchesAllocationLevelFilter(staff: StaffMember, selectedTier: String): Boolean {
-        if (selectedTier == "All Tiers") return true
+        if (selectedTier == "All Tiers" || selectedTier.equals("Mentorship", ignoreCase = true)) return true
         val normTier = selectedTier.trim().lowercase()
         val alloc = staff.allocationLevel?.trim()?.uppercase().orEmpty()
         if (alloc.isNotEmpty()) {
@@ -631,12 +647,12 @@ fun ReportFormSheet(
                                     staffId = currentStaff.id,
                                     staffCode = currentStaff.staffCode,
                                     staffName = currentStaff.name,
-                                    staffGroup = currentStaff.staffGroup,
+                                    staffGroup = if (isAcademicMentorship) "Mentorship" else currentStaff.staffGroup,
                                     role = currentStaff.role,
-                                    classId = selectedClass?.id,
-                                    className = selectedClass?.name ?: "None",
-                                    subjectId = selectedSubject?.id,
-                                    subjectName = selectedSubject?.name ?: "General"
+                                    classId = if (isAcademicMentorship) null else selectedClass?.id,
+                                    className = if (isAcademicMentorship) "None" else (selectedClass?.name ?: "None"),
+                                    subjectId = if (isAcademicMentorship) null else selectedSubject?.id,
+                                    subjectName = if (isAcademicMentorship) "General" else (selectedSubject?.name ?: "General")
                                 )
                             }
                             formValidationError = null
@@ -653,12 +669,19 @@ fun ReportFormSheet(
                     ComplianceTaxonomy.academicClassTiers.forEach { tier ->
                         FilterChip(
                             selected = classTierFilter == tier,
-                            onClick = { classTierFilter = tier },
+                            onClick = {
+                                classTierFilter = tier
+                                if (tier.equals("Mentorship", ignoreCase = true)) {
+                                    selectedClass = null
+                                    selectedSubject = null
+                                }
+                            },
                             label = { Text(tier) }
                         )
                     }
                 }
 
+                if (!isAcademicMentorship) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Box(modifier = Modifier.weight(1f)) {
                         OutlinedButton(
@@ -744,6 +767,7 @@ fun ReportFormSheet(
                             }
                         }
                     }
+                }
                 }
 
                 OutlinedButton(
@@ -1194,11 +1218,11 @@ fun ReportFormSheet(
                     division,
                     if (division == ComplianceDivision.ACADEMIC && isGroupReport) "division" else targetType,
                     if (isGroupReport) null else selectedStaff,
-                    selectedClass,
-                    selectedSubject,
+                    if (isAcademicMentorship) null else selectedClass,
+                    if (isAcademicMentorship) null else selectedSubject,
                     division == ComplianceDivision.ACADEMIC && isGroupReport,
                     if (division == ComplianceDivision.ACADEMIC && isGroupReport) groupMembers else emptyList(),
-                    operationScope,
+                    if (isAcademicMentorship) "Mentorship" else operationScope,
                     if (division == ComplianceDivision.OPERATIONS) {
                         if (operationScope == "Transport") "$selectedBus ($opPersonOrLocation)" else opPersonOrLocation
                     } else studentNamesArm,
@@ -1392,12 +1416,12 @@ fun ReportFormSheet(
                                                         staffId = s.id,
                                                         staffCode = s.staffCode,
                                                         staffName = s.name,
-                                                        staffGroup = s.staffGroup,
+                                                        staffGroup = if (isAcademicMentorship) "Mentorship" else s.staffGroup,
                                                         role = s.role,
-                                                        classId = selectedClass?.id,
-                                                        className = selectedClass?.name ?: "None",
-                                                        subjectId = selectedSubject?.id,
-                                                        subjectName = selectedSubject?.name ?: "General"
+                                                        classId = if (isAcademicMentorship) null else selectedClass?.id,
+                                                        className = if (isAcademicMentorship) "None" else (selectedClass?.name ?: "None"),
+                                                        subjectId = if (isAcademicMentorship) null else selectedSubject?.id,
+                                                        subjectName = if (isAcademicMentorship) "General" else (selectedSubject?.name ?: "General")
                                                     )
                                                 }
                                                 formValidationError = null
