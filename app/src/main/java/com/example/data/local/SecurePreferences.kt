@@ -80,6 +80,7 @@ class SecurePreferences(private val context: Context) {
         val LAST_ACTIVE_MILLIS = longPreferencesKey("last_active_millis")
         val MANUALLY_LOCKED = booleanPreferencesKey("manually_locked")
         val CUSTOM_CHECKS_JSON = stringPreferencesKey("custom_checks_json")
+        val OTP_HISTORY_JSON = stringPreferencesKey("otp_history_json")
     }
 
     val state: Flow<AppPreferencesState> = context.dataStore.data.map { prefs ->
@@ -301,6 +302,60 @@ class SecurePreferences(private val context: Context) {
             })
         }
         context.dataStore.edit { it[Keys.CUSTOM_CHECKS_JSON] = arr.toString() }
+    }
+
+    suspend fun checkAndLogLocalOtpSend(email: String, deviceId: String): Result<Unit> {
+        val cleanEmail = email.trim().lowercase()
+        val nowMs = System.currentTimeMillis()
+        val windowMs = 24L * 60L * 60L * 1000L
+        val maxSends = 3
+
+        val raw = context.dataStore.data.first()[Keys.OTP_HISTORY_JSON].orEmpty()
+        val root = try {
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+
+        fun prune(key: String): MutableList<Long> {
+            val arr = root.optJSONArray(key) ?: return mutableListOf()
+            val out = mutableListOf<Long>()
+            for (i in 0 until arr.length()) {
+                val ts = arr.optLong(i, 0L)
+                if (ts > 0L && nowMs - ts < windowMs) out.add(ts)
+            }
+            out.sort()
+            return out
+        }
+
+        val emailKey = "email:$cleanEmail"
+        val deviceKey = "device:$deviceId"
+        val emailTimes = prune(emailKey)
+        val deviceTimes = prune(deviceKey)
+
+        if (emailTimes.size >= maxSends) {
+            val remainHrs = kotlin.math.ceil((windowMs - (nowMs - emailTimes.first())) / 3600000.0)
+                .toInt().coerceIn(1, 24)
+            val hrLabel = if (remainHrs == 1) "1 hour" else "$remainHrs hours"
+            return Result.failure(
+                Exception("You have reached the daily code limit (3 per 24 hours) for $cleanEmail. Please try again in $hrLabel.")
+            )
+        }
+        if (deviceTimes.size >= maxSends) {
+            val remainHrs = kotlin.math.ceil((windowMs - (nowMs - deviceTimes.first())) / 3600000.0)
+                .toInt().coerceIn(1, 24)
+            val hrLabel = if (remainHrs == 1) "1 hour" else "$remainHrs hours"
+            return Result.failure(
+                Exception("You have reached the daily code limit (3 per 24 hours) on this browser/device. Please try again in $hrLabel.")
+            )
+        }
+
+        emailTimes.add(nowMs)
+        deviceTimes.add(nowMs)
+        root.put(emailKey, JSONArray(emailTimes))
+        root.put(deviceKey, JSONArray(deviceTimes))
+        context.dataStore.edit { it[Keys.OTP_HISTORY_JSON] = root.toString() }
+        return Result.success(Unit)
     }
 
     private fun parseCustomChecks(raw: String): List<ComplianceCheck> {

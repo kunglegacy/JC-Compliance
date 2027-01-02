@@ -290,9 +290,12 @@ private fun JCBestComplianceRoot(
 
                     AuthScreenMode.PASSWORD_RESET -> PasswordResetScreen(
                         initialEmail = resetPrefillEmail,
+                        isEmailLocked = false,
                         isLoading = uiState.isLoading,
                         onLookupSecretQuestion = viewModel::fetchSecretQuestionForReset,
                         onResetWithSecret = viewModel::resetPasswordWithSecret,
+                        onSendResetOtp = viewModel::sendPasswordResetOtp,
+                        onVerifyOtpAndReset = viewModel::verifyRecoveryOtpAndResetPassword,
                         onBack = { viewModel.setAuthMode(AuthScreenMode.LOGIN) }
                     )
                 }
@@ -447,20 +450,26 @@ private fun JCBestComplianceRoot(
 
                         uiState.accountSubScreen == "change_password" -> ChangePasswordScreen(
                             isLoading = uiState.isLoading,
+                            userEmail = session.email,
                             mySecretQuestion = uiState.mySecretQuestion,
                             hasSecretQuestion = uiState.hasSecretQuestion,
                             onChangePasswordWithSecret = viewModel::changePasswordWithSecret,
                             onChangePassword = viewModel::changePassword,
                             onSaveSecretQuestion = viewModel::saveMySecretQuestion,
+                            onSendSecretResetOtp = viewModel::sendSecretResetEmailOtp,
+                            onVerifyOtpAndResetSecretQuestion = viewModel::verifyOtpAndResetSecretQuestion,
                             onForgotPassword = { viewModel.setAccountSubScreen("password_reset") },
                             onBack = { viewModel.setAccountSubScreen(null) }
                         )
 
                         uiState.accountSubScreen == "password_reset" -> PasswordResetScreen(
                             initialEmail = session.email,
+                            isEmailLocked = true,
                             isLoading = uiState.isLoading,
                             onLookupSecretQuestion = viewModel::fetchSecretQuestionForReset,
                             onResetWithSecret = viewModel::resetPasswordWithSecret,
+                            onSendResetOtp = viewModel::sendPasswordResetOtp,
+                            onVerifyOtpAndReset = viewModel::verifyRecoveryOtpAndResetPassword,
                             onBack = { viewModel.setAccountSubScreen("change_password") }
                         )
 

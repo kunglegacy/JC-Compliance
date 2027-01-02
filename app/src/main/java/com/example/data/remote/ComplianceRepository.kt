@@ -367,12 +367,89 @@ class ComplianceRepository(
         }
     }
 
+    suspend fun checkAndLogOtpSendRemote(
+        config: SupabaseConfig,
+        email: String,
+        deviceId: String,
+        purpose: String
+    ): Result<Unit> {
+        val cleanEmail = email.trim().lowercase(Locale.US)
+        val payload = JSONObject().apply {
+            put("p_email", cleanEmail)
+            put("p_device_id", deviceId.trim())
+            put("p_purpose", purpose.trim())
+        }.toString()
+        val res = api.requestJson(config, "POST", "/rest/v1/rpc/ac_check_and_log_otp_send", payload)
+        if (!res.isSuccess) return Result.success(Unit) // Fallback to local limiter if unreachable
+        return try {
+            val obj = JSONObject(res.body)
+            val allowed = obj.optBoolean("allowed", true)
+            if (!allowed) {
+                val hrs = obj.optInt("retry_hours", 24).coerceIn(1, 24)
+                val hrLabel = if (hrs == 1) "1 hour" else "$hrs hours"
+                val reason = obj.optString("reason", "email")
+                val msg = if (reason == "device") {
+                    "You have reached the daily code limit (3 per 24 hours) on this browser/device. Please try again in $hrLabel."
+                } else {
+                    "You have reached the daily code limit (3 per 24 hours) for $cleanEmail. Please try again in $hrLabel."
+                }
+                Result.failure(Exception(msg))
+            } else {
+                Result.success(Unit)
+            }
+        } catch (_: Exception) {
+            Result.success(Unit)
+        }
+    }
+
     suspend fun sendPasswordResetEmail(config: SupabaseConfig, email: String): Result<Unit> {
         val cleanEmail = email.trim().lowercase(Locale.US)
         val payload = JSONObject().apply { put("email", cleanEmail) }.toString()
         val res = api.requestJson(config, "POST", "/auth/v1/recover", payload)
         return if (res.isSuccess) Result.success(Unit)
-        else Result.failure(Exception(res.errorMessage ?: "Failed to send password reset email."))
+        else Result.failure(Exception(res.errorMessage ?: "Failed to send password reset code."))
+    }
+
+    suspend fun sendEmailOtpForSecretReset(config: SupabaseConfig, email: String): Result<Unit> {
+        val cleanEmail = email.trim().lowercase(Locale.US)
+        val payload = JSONObject().apply {
+            put("email", cleanEmail)
+            put("create_user", false)
+        }.toString()
+        val res = api.requestJson(config, "POST", "/auth/v1/otp", payload)
+        return if (res.isSuccess) Result.success(Unit)
+        else Result.failure(Exception(res.errorMessage ?: "Failed to send verification code."))
+    }
+
+    suspend fun verifyEmailOtpToken(
+        config: SupabaseConfig,
+        email: String,
+        code: String,
+        preferredType: String = "recovery"
+    ): Result<String> {
+        val cleanEmail = email.trim().lowercase(Locale.US)
+        val cleanCode = code.filter { it.isDigit() }
+        if (cleanCode.length < 6) {
+            return Result.failure(Exception("Enter the 8-digit verification code from your email."))
+        }
+        val order = if (preferredType == "email") listOf("email", "recovery") else listOf("recovery", "email")
+        var lastError = "Invalid or expired verification code."
+        for (otpType in order) {
+            val payload = JSONObject().apply {
+                put("email", cleanEmail)
+                put("token", cleanCode)
+                put("type", otpType)
+            }.toString()
+            val res = api.requestJson(config, "POST", "/auth/v1/verify", payload)
+            if (res.isSuccess) {
+                val obj = try { JSONObject(res.body) } catch (_: Exception) { JSONObject() }
+                val token = obj.optString("access_token").trim()
+                if (token.isNotBlank()) return Result.success(token)
+            } else {
+                lastError = res.errorMessage ?: lastError
+            }
+        }
+        return Result.failure(Exception(lastError))
     }
 
     suspend fun updatePassword(
@@ -2248,12 +2325,19 @@ class ComplianceRepository(
         }
 
         // 4b. Direct native B2 download authorization via admin_get_b2_runtime_config
+        val b2WorkerBase = "https://cool-butterfly-32a3.ifeanyiof360.workers.dev"
         getOrAuthorizeDirectB2(config, token)?.let { b2 ->
             val encodedPath = api.encodeStoragePath(cleanObjectPath)
-            if (b2.bucketType.equals("allPublic", ignoreCase = true) && b2.downloadUrl.isNotBlank()) {
-                val pubUrl = "${b2.downloadUrl}/file/${b2.bucketName}/$encodedPath"
-                signedUrlCache[raw] = pubUrl to (now + SIGNED_URL_TTL_MS)
-                return@withContext Result.success(pubUrl)
+            val dlOrigin = b2.downloadUrl.trimEnd('/').ifBlank { b2WorkerBase }
+            val useWorkerProxy = !dlOrigin.contains(".backblazeb2.com", ignoreCase = true)
+            val fileUrlBase = if (useWorkerProxy) {
+                "$dlOrigin/$encodedPath"
+            } else {
+                "$dlOrigin/file/${b2.bucketName}/$encodedPath"
+            }
+            if (b2.bucketType.equals("allPublic", ignoreCase = true)) {
+                signedUrlCache[raw] = fileUrlBase to (now + SIGNED_URL_TTL_MS)
+                return@withContext Result.success(fileUrlBase)
             }
             val dlBody = JSONObject().apply {
                 put("bucketId", b2.bucketId)
@@ -2266,10 +2350,10 @@ class ComplianceRepository(
                 bodyJson = dlBody,
                 headers = mapOf("Authorization" to b2.authorizationToken)
             )
-            if (dlRes.isSuccess && b2.downloadUrl.isNotBlank()) {
+            if (dlRes.isSuccess) {
                 val dlToken = api.parseJsonObjectSafe(dlRes.body).optString("authorizationToken")
                 if (dlToken.isNotBlank()) {
-                    val signedB2Url = "${b2.downloadUrl}/file/${b2.bucketName}/$encodedPath?Authorization=${enc(dlToken)}"
+                    val signedB2Url = "$fileUrlBase?Authorization=${enc(dlToken)}"
                     signedUrlCache[raw] = signedB2Url to (now + SIGNED_URL_TTL_MS)
                     return@withContext Result.success(signedB2Url)
                 }
@@ -2286,10 +2370,16 @@ class ComplianceRepository(
         if (cfgRes.isSuccess) {
             val row = api.parseJsonArraySafe(cfgRes.body).optJSONObject(0)
             if (row != null && row.optString("b2_bucket_type").equals("allPublic", ignoreCase = true)) {
-                val dlBase = row.optString("b2_download_url").trimEnd('/')
+                val dlBase = row.optString("b2_download_url").trimEnd('/').ifBlank { b2WorkerBase }
                 val bName = row.optString("b2_bucket_name").trim()
-                if (dlBase.isNotBlank() && bName.isNotBlank()) {
-                    val pubUrl = "$dlBase/file/$bName/${api.encodeStoragePath(cleanObjectPath)}"
+                val pubUrl = if (!dlBase.contains(".backblazeb2.com", ignoreCase = true)) {
+                    "$dlBase/${api.encodeStoragePath(cleanObjectPath)}"
+                } else if (bName.isNotBlank()) {
+                    "$dlBase/file/$bName/${api.encodeStoragePath(cleanObjectPath)}"
+                } else {
+                    ""
+                }
+                if (pubUrl.isNotBlank()) {
                     signedUrlCache[raw] = pubUrl to (now + SIGNED_URL_TTL_MS)
                     return@withContext Result.success(pubUrl)
                 }
@@ -2352,6 +2442,10 @@ class ComplianceRepository(
                 val key = afterFile.substring(slash + 1)
                 return runCatching { URLDecoder.decode(key, "UTF-8") }.getOrDefault(key).trimStart('/')
             }
+        }
+        if (raw.contains("workers.dev/", ignoreCase = true)) {
+            val afterHost = raw.substringAfter("workers.dev/", "").substringBefore('?')
+            return runCatching { URLDecoder.decode(afterHost, "UTF-8") }.getOrDefault(afterHost).trimStart('/')
         }
         return raw.substringBefore('?').trimStart('/')
     }

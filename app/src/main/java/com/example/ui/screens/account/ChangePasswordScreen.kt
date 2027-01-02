@@ -22,7 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,7 +36,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,6 +50,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.AtmosphericGlassBackground
+import com.example.ui.components.EightDigitOtpInput
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassIconHalo
 import com.example.ui.components.GlowingPrimaryButton
@@ -53,21 +58,26 @@ import com.example.ui.components.MicroLabel
 import com.example.ui.components.SubScreenTopRow
 import com.example.ui.components.glassFieldColors
 import com.example.ui.theme.ComplianceTheme
+import kotlinx.coroutines.delay
 
 @Composable
 fun ChangePasswordScreen(
     isLoading: Boolean,
+    userEmail: String = "",
     mySecretQuestion: String = "",
     hasSecretQuestion: Boolean = false,
     onChangePasswordWithSecret: (secretAnswer: String, newPass: String, confirm: String, onSuccess: () -> Unit) -> Unit,
     onChangePassword: (current: String, newPass: String, confirm: String, onSuccess: () -> Unit) -> Unit,
     onSaveSecretQuestion: (question: String, answer: String, currentPassword: String, onSuccess: () -> Unit) -> Unit,
+    onSendSecretResetOtp: (onResult: (Boolean, String?) -> Unit) -> Unit,
+    onVerifyOtpAndResetSecretQuestion: (code: String, question: String, answer: String, onSuccess: () -> Unit) -> Unit,
     onForgotPassword: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
 
     val ext = ComplianceTheme.extended
+    val violet = androidx.compose.ui.graphics.Color(0xFF7C3AED)
     var useSecretMode by remember { mutableStateOf(true) }
     var secretAnswer by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
@@ -78,7 +88,18 @@ fun ChangePasswordScreen(
 
     var sqQuestion by remember(mySecretQuestion) { mutableStateOf(mySecretQuestion) }
     var sqAnswer by remember { mutableStateOf("") }
-    var sqCurrentPass by remember { mutableStateOf("") }
+    var sqOtpSent by remember { mutableStateOf(false) }
+    var sqOtpCode by remember { mutableStateOf("") }
+    var sqResendLeft by remember { mutableIntStateOf(0) }
+    var sqOtpError by remember { mutableStateOf<String?>(null) }
+    var sqOtpInfo by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(sqResendLeft) {
+        if (sqResendLeft > 0) {
+            delay(1000L)
+            sqResendLeft -= 1
+        }
+    }
 
     AtmosphericGlassBackground {
         Column(
@@ -267,20 +288,107 @@ fun ChangePasswordScreen(
                         }
                     }
 
-                    // Set / Update Shared Appraisal Secret Key Card
+                    // Set / Email-OTP-Gated Reset for Shared Secret Question & Code
                     GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 26.dp, contentPadding = 18.dp) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            MicroLabel(if (hasSecretQuestion) "Update Shared Secret Key" else "Set Shared Secret Key")
+                            MicroLabel(if (hasSecretQuestion) "Reset Secret Question & Code" else "Set Secret Question & Code")
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (hasSecretQuestion)
+                                "Changing an existing Secret Key requires an 8-digit Email Code or an Administrator reset."
+                            else
+                                "Synced across Appraisal & Compliance for instant password resets.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (hasSecretQuestion) {
+                            Spacer(Modifier.height(12.dp))
+                            Surface(
+                                color = ext.glassBottom,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, ext.glassRimEnd),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                text = userEmail.ifBlank { "Signed-in email" },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        val mins = sqResendLeft / 60
+                                        val secs = (sqResendLeft % 60).toString().padStart(2, '0')
+                                        OutlinedButton(
+                                            enabled = !isLoading && sqResendLeft == 0,
+                                            shape = CircleShape,
+                                            onClick = {
+                                                sqOtpError = null
+                                                sqOtpInfo = null
+                                                onSendSecretResetOtp { ok, err ->
+                                                    if (ok) {
+                                                        sqOtpSent = true
+                                                        sqResendLeft = 120
+                                                        sqOtpInfo = "8-digit verification code sent to $userEmail."
+                                                    } else {
+                                                        sqOtpError = err ?: "Could not send verification code."
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            if (sqResendLeft > 0) {
+                                                Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("$mins:$secs", fontWeight = FontWeight.Bold)
+                                            } else {
+                                                Text(if (sqOtpSent) "Resend Code" else "Send 8-Digit Code", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+
+                                    if (sqOtpSent) {
+                                        EightDigitOtpInput(
+                                            value = sqOtpCode,
+                                            onValueChange = { sqOtpCode = it; sqOtpError = null },
+                                            accentColor = violet,
+                                            enabled = !isLoading
+                                        )
+                                    }
+                                    if (!sqOtpError.isNullOrBlank()) {
+                                        Text(sqOtpError.orEmpty(), color = ext.rose, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    } else if (!sqOtpInfo.isNullOrBlank()) {
+                                        Text(sqOtpInfo.orEmpty(), color = ext.emerald, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = sqQuestion,
                             onValueChange = { sqQuestion = it },
-                            label = { Text("Secret Question") },
+                            label = { Text(if (hasSecretQuestion) "New Secret Question" else "Secret Question") },
                             singleLine = true,
                             colors = glassFieldColors(),
                             shape = RoundedCornerShape(16.dp),
@@ -290,39 +398,35 @@ fun ChangePasswordScreen(
                         OutlinedTextField(
                             value = sqAnswer,
                             onValueChange = { sqAnswer = it },
-                            label = { Text("Secret Answer") },
+                            label = { Text(if (hasSecretQuestion) "New Secret Answer" else "Secret Answer") },
                             singleLine = true,
                             colors = glassFieldColors(),
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
-                        if (hasSecretQuestion) {
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(
-                                value = sqCurrentPass,
-                                onValueChange = { sqCurrentPass = it },
-                                label = { Text("Current Password (to confirm)") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                singleLine = true,
-                                colors = glassFieldColors(),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
                         Spacer(Modifier.height(14.dp))
                         OutlinedButton(
                             onClick = {
-                                onSaveSecretQuestion(sqQuestion, sqAnswer, sqCurrentPass) {
-                                    sqAnswer = ""
-                                    sqCurrentPass = ""
+                                if (hasSecretQuestion) {
+                                    onVerifyOtpAndResetSecretQuestion(sqOtpCode, sqQuestion, sqAnswer) {
+                                        sqAnswer = ""
+                                        sqOtpCode = ""
+                                        sqOtpSent = false
+                                        sqResendLeft = 0
+                                        sqOtpInfo = "Secret Question & Code updated!"
+                                    }
+                                } else {
+                                    onSaveSecretQuestion(sqQuestion, sqAnswer, "") {
+                                        sqAnswer = ""
+                                    }
                                 }
                             },
-                            enabled = !isLoading,
+                            enabled = !isLoading && (!hasSecretQuestion || (sqOtpSent && sqOtpCode.count { it.isDigit() } >= 6)),
                             shape = CircleShape,
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
                             Text(
-                                if (hasSecretQuestion) "Update Secret Key" else "Save Secret Key",
+                                if (hasSecretQuestion) "Verify Code & Reset Secret Key" else "Save Secret Key",
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -338,7 +442,7 @@ fun ChangePasswordScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Open Secret Key Recovery to reset your password across both Compliance and Appraisal.",
+                            text = "Reset with your Secret Code or an 8-digit Email Code.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -351,7 +455,7 @@ fun ChangePasswordScreen(
                                 .height(48.dp)
                                 .testTag("change_pw_forgot_button")
                         ) {
-                            Text("Reset via Secret Key", fontWeight = FontWeight.Bold)
+                            Text("Reset via Secret / Email Code", fontWeight = FontWeight.Bold)
                         }
                     }
                     Spacer(Modifier.height(16.dp))

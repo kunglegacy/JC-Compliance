@@ -358,6 +358,167 @@ class ComplianceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private suspend fun enforceOtpRateLimit(config: SupabaseConfig, email: String, purpose: String): Result<Unit> {
+        val deviceId = prefs.getOrCreateDeviceId()
+        val remoteCheck = remoteRepo.checkAndLogOtpSendRemote(config, email, deviceId, purpose)
+        if (remoteCheck.isFailure) return remoteCheck
+        return prefs.checkAndLogLocalOtpSend(email, deviceId)
+    }
+
+    fun sendPasswordResetOtp(
+        email: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+            onResult(false, "Enter a valid institutional email address.")
+            return
+        }
+        val config = preferencesState.value.supabaseConfig
+        if (!config.isConfigured) {
+            onResult(false, "Backend connection is not configured.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val limit = enforceOtpRateLimit(config, cleanEmail, "password_reset")
+            if (limit.isFailure) {
+                _uiState.update { it.copy(isLoading = false) }
+                onResult(false, limit.exceptionOrNull()?.message)
+                return@launch
+            }
+            remoteRepo.sendPasswordResetEmail(config, cleanEmail)
+                .onSuccess {
+                    _uiState.update { it.copy(isLoading = false) }
+                    onResult(true, null)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false) }
+                    onResult(false, err.message ?: "Failed to send reset code.")
+                }
+        }
+    }
+
+    fun verifyRecoveryOtpAndResetPassword(
+        email: String,
+        code: String,
+        newPassword: String,
+        confirmPassword: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val cleanCode = code.filter { it.isDigit() }
+        if (cleanCode.length < 6) {
+            onResult(false, "Enter the 8-digit verification code from your email.")
+            return
+        }
+        if (newPassword.length < 6) {
+            onResult(false, "Password must be at least 6 characters.")
+            return
+        }
+        if (newPassword != confirmPassword) {
+            onResult(false, "Passwords do not match.")
+            return
+        }
+        val config = preferencesState.value.supabaseConfig
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val verifyRes = remoteRepo.verifyEmailOtpToken(config, email.trim(), cleanCode, preferredType = "recovery")
+            if (verifyRes.isFailure) {
+                _uiState.update { it.copy(isLoading = false) }
+                onResult(false, verifyRes.exceptionOrNull()?.message ?: "Invalid or expired verification code.")
+                return@launch
+            }
+            val token = verifyRes.getOrThrow()
+            remoteRepo.updatePassword(config, token, newPassword)
+                .onSuccess {
+                    _uiState.update { it.copy(isLoading = false) }
+                    notifyMessage("Password updated successfully.")
+                    onResult(true, null)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false) }
+                    onResult(false, err.message ?: "Could not update password.")
+                }
+        }
+    }
+
+    fun sendSecretResetEmailOtp(
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val session = preferencesState.value.session ?: run {
+            onResult(false, "Sign in required.")
+            return
+        }
+        val config = preferencesState.value.supabaseConfig
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val limit = enforceOtpRateLimit(config, session.email, "secret_code_reset")
+            if (limit.isFailure) {
+                _uiState.update { it.copy(isLoading = false) }
+                onResult(false, limit.exceptionOrNull()?.message)
+                return@launch
+            }
+            remoteRepo.sendEmailOtpForSecretReset(config, session.email)
+                .onSuccess {
+                    _uiState.update { it.copy(isLoading = false) }
+                    onResult(true, null)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false) }
+                    onResult(false, err.message ?: "Could not send verification code.")
+                }
+        }
+    }
+
+    fun verifyOtpAndResetSecretQuestion(
+        code: String,
+        question: String,
+        answer: String,
+        onSuccess: () -> Unit
+    ) {
+        val session = preferencesState.value.session ?: return
+        val config = preferencesState.value.supabaseConfig
+        val cleanCode = code.filter { it.isDigit() }
+        if (cleanCode.length < 6) {
+            notifyMessage("Enter the 8-digit verification code from your email.", isError = true)
+            return
+        }
+        if (question.trim().length < 5) {
+            notifyMessage("Enter a secret question (at least 5 characters).", isError = true)
+            return
+        }
+        if (answer.trim().length < 2) {
+            notifyMessage("Enter a secret answer.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val verifyRes = remoteRepo.verifyEmailOtpToken(config, session.email, cleanCode, preferredType = "email")
+            if (verifyRes.isFailure) {
+                _uiState.update { it.copy(isLoading = false) }
+                notifyMessage(verifyRes.exceptionOrNull()?.message ?: "Invalid or expired verification code.", isError = true)
+                return@launch
+            }
+            val token = verifyRes.getOrThrow()
+            remoteRepo.setMySecretQuestion(config, token, question, answer, currentPassword = "")
+                .onSuccess { savedQ ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            hasSecretQuestion = true,
+                            mySecretQuestion = savedQ
+                        )
+                    }
+                    notifyMessage("Secret Question & Code updated via Email OTP.")
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false) }
+                    notifyMessage(err.message ?: "Failed to update Secret Key.", isError = true)
+                }
+        }
+    }
+
     fun saveMySecretQuestion(
         question: String,
         answer: String,
