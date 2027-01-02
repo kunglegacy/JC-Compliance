@@ -414,9 +414,8 @@ class ComplianceRepository(
         val cleanEmail = email.trim().lowercase(Locale.US)
         val payload = JSONObject().apply {
             put("email", cleanEmail)
-            put("create_user", false)
         }.toString()
-        val res = api.requestJson(config, "POST", "/auth/v1/otp", payload)
+        val res = api.requestJson(config, "POST", "/auth/v1/recover", payload)
         return if (res.isSuccess) Result.success(Unit)
         else Result.failure(Exception(res.errorMessage ?: "Failed to send verification code."))
     }
